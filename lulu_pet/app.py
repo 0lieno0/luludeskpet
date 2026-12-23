@@ -7,16 +7,22 @@ from PySide6.QtWidgets import QApplication
 from .assets import AssetManager
 from .controller import PetController
 from .lan_controller import LanController
-from .paths import resource_path
+from .paths import project_root, resource_path
 from .pet_window import PetWindow
 from .settings import SettingsStore, ensure_user_settings_path
 from .tray import TrayController
+from .update_helper import cleanup_stale_backup
 
 
 def main() -> int:
     app = QApplication(sys.argv)
     app.setApplicationName("水豚噜噜")
     app.setQuitOnLastWindowClosed(False)
+
+    try:
+        cleanup_stale_backup(project_root())
+    except OSError:
+        pass
 
     settings_store = SettingsStore(ensure_user_settings_path())
     settings = settings_store.load()

@@ -62,13 +62,77 @@ def _rename_with_retry(source: Path, target: Path, attempts: int = 24, delay: fl
             time.sleep(delay)
 
 
+def _remove_tree(path: Path, attempts: int = 4, delay: float = 0.3) -> None:
+    """尽量删除目录；Windows 上文件句柄可能延迟释放，多试几次。"""
+    path = Path(path)
+    for attempt in range(attempts):
+        if not path.exists():
+            return
+        shutil.rmtree(path, ignore_errors=True)
+        if not path.exists():
+            return
+        if attempt != attempts - 1:
+            time.sleep(delay)
+
+
+def _count_files(root: Path) -> int:
+    return sum(1 for item in Path(root).rglob("*") if item.is_file())
+
+
+def backup_dir_for(install_dir: Path) -> Path:
+    install_dir = Path(install_dir)
+    return install_dir.with_name(install_dir.name + ".old")
+
+
+def format_failure_hint(install_dir: Path) -> str:
+    """更新失败时给用户的补充说明，重点提示原目录为空时如何找回旧版本。"""
+    install_dir = Path(install_dir)
+    backup_dir = backup_dir_for(install_dir)
+    lines: list[str] = []
+    if backup_dir.is_dir():
+        lines.append(
+            f"旧版本备份仍在：{backup_dir}\n"
+            f"如果原目录 {install_dir} 是空的，把这个备份文件夹改名为 {install_dir.name} 即可恢复。"
+        )
+    return "\n\n".join(lines)
+
+
+def cleanup_stale_backup(install_dir: Path) -> bool:
+    """启动时清理上次更新成功后残留的旧版本备份。只删同级的 .old 备份。"""
+    install_dir = Path(install_dir)
+    backup_dir = backup_dir_for(install_dir)
+    if not backup_dir.is_dir():
+        return False
+    if not (install_dir / MAIN_EXE_NAME).is_file():
+        return False
+    _remove_tree(backup_dir)
+    return not backup_dir.exists()
+
+
+def _restore_backup(install_dir: Path, backup_dir: Path) -> None:
+    """把旧版本备份恢复到 install_dir；优先整体改名，改名失败时改为复制兜底。"""
+    install_dir = Path(install_dir)
+    backup_dir = Path(backup_dir)
+    if not backup_dir.exists():
+        return
+    shutil.rmtree(install_dir, ignore_errors=True)
+    if not install_dir.exists():
+        try:
+            _rename_with_retry(backup_dir, install_dir, attempts=8, delay=0.25)
+            return
+        except OSError:
+            pass
+    install_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(backup_dir, install_dir, dirs_exist_ok=True)
+
+
 def apply_staged_update(
     install_dir: Path,
     staged_dir: Path,
     entry_name: str = MAIN_EXE_NAME,
     log_path: str | Path | None = None,
 ) -> Path:
-    """用 staged_dir 替换 install_dir；失败时恢复旧目录。返回旧目录备份路径。"""
+    """用 staged_dir 覆盖 install_dir（原位置替换）；失败时恢复旧目录。返回旧目录备份路径。"""
     install_dir = Path(install_dir)
     staged_dir = Path(staged_dir)
     if not install_dir.is_dir():
@@ -76,31 +140,29 @@ def apply_staged_update(
     if not staged_dir.is_dir() or not (staged_dir / entry_name).is_file():
         raise UpdateError("已下载的新版本不完整，缺少启动程序")
 
-    backup_dir = install_dir.with_name(install_dir.name + ".old")
+    backup_dir = backup_dir_for(install_dir)
     if backup_dir.exists():
-        shutil.rmtree(backup_dir, ignore_errors=True)
-    _log(log_path, f"替换开始：{install_dir} <- {staged_dir}")
+        _remove_tree(backup_dir)
+    expected_files = _count_files(staged_dir)
+    _log(log_path, f"替换开始：{install_dir} <- {staged_dir}（{expected_files} 个文件）")
     _rename_with_retry(install_dir, backup_dir)
     try:
         shutil.copytree(staged_dir, install_dir)
         if not (install_dir / entry_name).is_file():
             raise UpdateError("复制后的新版本缺少启动程序")
+        copied_files = _count_files(install_dir)
+        if copied_files < expected_files:
+            raise UpdateError(f"复制后的新版本文件不完整（{copied_files}/{expected_files}）")
     except Exception:
         _log(log_path, "复制新版本失败，开始回滚\n" + traceback.format_exc())
-        shutil.rmtree(install_dir, ignore_errors=True)
-        if backup_dir.exists():
-            _rename_with_retry(backup_dir, install_dir)
+        _restore_backup(install_dir, backup_dir)
         raise
-    _log(log_path, f"已替换为新版本，旧版本备份在 {backup_dir}")
+    _log(log_path, f"已替换原位置 {install_dir}，旧版本备份在 {backup_dir}")
     return backup_dir
 
 
 def rollback_update(install_dir: Path, backup_dir: Path) -> None:
-    install_dir = Path(install_dir)
-    backup_dir = Path(backup_dir)
-    shutil.rmtree(install_dir, ignore_errors=True)
-    if backup_dir.exists():
-        _rename_with_retry(backup_dir, install_dir)
+    _restore_backup(install_dir, backup_dir)
 
 
 def relaunch_entry(install_dir: Path, entry_name: str = MAIN_EXE_NAME) -> subprocess.Popen:
@@ -129,7 +191,7 @@ def _cleanup_safely(cleanup_dir: Path | None, install_dir: Path) -> None:
     if cleanup == install or cleanup in install.parents:
         return
     if cleanup.exists():
-        shutil.rmtree(cleanup, ignore_errors=True)
+        _remove_tree(cleanup)
 
 
 def run_update(
@@ -160,9 +222,9 @@ def run_update(
                 pass
             raise UpdateError(f"启动新版本失败，已回滚旧版本：{exc}") from exc
 
-    shutil.rmtree(backup_dir, ignore_errors=True)
+    _remove_tree(backup_dir)
     _cleanup_safely(cleanup_dir, install_dir)
-    _log(log_path, "更新完成")
+    _log(log_path, f"更新完成：新版本已安装到原位置 {install_dir}")
     return True
 
 
@@ -197,7 +259,8 @@ def main(argv: list[str] | None = None) -> int:
         )
     except Exception as exc:  # noqa: BLE001
         _log(args.log, f"更新失败：{exc}\n{traceback.format_exc()}")
-        _show_error(str(exc))
+        hint = format_failure_hint(args.install_dir)
+        _show_error(f"{exc}\n\n{hint}" if hint else str(exc))
         return 1
     return 0
 

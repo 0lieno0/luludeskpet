@@ -1,5 +1,6 @@
 import hashlib
 import json
+import shutil
 import threading
 import unittest
 import zipfile
@@ -342,6 +343,71 @@ class UpdateHelperTests(unittest.TestCase):
                 )
             self.assertEqual(code, 1)
             self.assertEqual((install / "LuluDesktopPet.exe").read_text(encoding="utf-8"), "old")
+
+    def test_incomplete_copy_is_treated_as_failure_and_rolls_back(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            install, staged = self._make_install(root)
+
+            def copy_nothing(*args, **kwargs):
+                return None
+
+            with mock.patch("lulu_pet.update_helper.shutil.copytree", side_effect=copy_nothing):
+                with self.assertRaises(UpdateError):
+                    update_helper.apply_staged_update(install, staged)
+            self.assertEqual((install / "LuluDesktopPet.exe").read_text(encoding="utf-8"), "old")
+            self.assertTrue((install / "old-only.txt").is_file())
+            self.assertFalse(install.with_name(install.name + ".old").exists())
+
+    def test_restore_backup_falls_back_to_copy_when_rename_fails(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            install, _ = self._make_install(root)
+            backup = install.with_name(install.name + ".old")
+            install.rename(backup)
+            install.mkdir()
+            (install / "half.tmp").write_text("partial", encoding="utf-8")
+
+            def fail_rename(source, target, *args, **kwargs):
+                if Path(target) == install:
+                    raise OSError("rename blocked")
+                raise AssertionError("unexpected rename")
+
+            with mock.patch.object(update_helper, "_rename_with_retry", side_effect=fail_rename):
+                update_helper.rollback_update(install, backup)
+            self.assertEqual((install / "LuluDesktopPet.exe").read_text(encoding="utf-8"), "old")
+            self.assertTrue((install / "old-only.txt").is_file())
+            self.assertFalse((install / "half.tmp").exists())
+
+    def test_failure_hint_points_to_backup_when_original_is_empty(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            install, _ = self._make_install(root)
+            backup = install.with_name(install.name + ".old")
+            install.rename(backup)
+            install.mkdir()
+            hint = update_helper.format_failure_hint(install)
+            self.assertIn("LuluDesktopPet.old", hint)
+            self.assertIn("改名为 LuluDesktopPet", hint)
+
+            shutil.rmtree(backup)
+            self.assertEqual(update_helper.format_failure_hint(install), "")
+
+    def test_cleanup_stale_backup_only_removes_after_healthy_install(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            install, _ = self._make_install(root)
+            backup = install.with_name(install.name + ".old")
+            backup.mkdir()
+            (backup / "stale.txt").write_text("old", encoding="utf-8")
+
+            self.assertTrue(update_helper.cleanup_stale_backup(install))
+            self.assertFalse(backup.exists())
+
+            backup.mkdir()
+            (install / "LuluDesktopPet.exe").unlink()
+            self.assertFalse(update_helper.cleanup_stale_backup(install))
+            self.assertTrue(backup.exists())
 
 
 if __name__ == "__main__":

@@ -94,12 +94,13 @@ python run_lulu_pet.py
 
 - 在右键菜单或托盘菜单点 `检查更新`，噜噜会读取 GitHub Releases 里的 `latest.json` 清单并与当前版本比较。
 - 有新版本时显示版本号、更新说明和安装包大小；点 `立即更新` 后会下载更新包、校验 SHA256、解压并自动重启完成替换。
-- 更新过程由独立的小工具 `LuluUpdater.exe` 执行：等待旧进程退出，备份旧目录，替换失败会自动回滚；下载中断/取消不会留下半截文件。
+- 更新过程由独立的小工具 `LuluUpdater.exe` 执行：等待旧进程退出，**直接覆盖 `LuluDesktopPet.exe` 所在的原目录**（旧版本临时改名为同级 `LuluDesktopPet.old`，复制校验通过并重启成功后删除；失败会自动回滚，改名恢复失败时改为逐文件复制恢复）；下载中断/取消不会留下半截文件。
+- 首次使用前请先把 zip **完整解压到一个固定文件夹**再运行 `LuluDesktopPet.exe`：如果在压缩包里直接双击运行，程序实际运行在系统临时目录，更新也会装到临时目录，清理后原位置会变空。
 - 更新不会清除 `%APPDATA%\LuluDesktopPet\settings.json`，当前形象和契约名会保留。
 - 更新源为 `https://github.com/0lieno0/luludeskpet/releases/latest/download/latest.json`（写在 `lulu_pet/update_config.py`；可用环境变量 `LULU_UPDATE_MANIFEST_URL` 临时覆盖）。
 - 检查更新和下载都内置了镜像回退：GitHub 直连失败时会自动依次尝试 `gh-proxy.com`、`ghfast.top`；下载下来的更新包仍必须通过 `latest.json` 里的 SHA256 校验，校验不过会继续换线路。
 - 从旧版升级到带自动更新的第一版时，需要先把包含 `LuluUpdater.exe` 的新版 zip 手动发给朋友一次；之后在 GitHub Releases 发布新版本即可被“检查更新”发现。
-- 下载缓存位于 `%LOCALAPPDATA%\LuluDesktopPet\updates`，成功替换后自动清理；日志写入 `update.log`。
+- 下载缓存位于 `%LOCALAPPDATA%\LuluDesktopPet\updates\v<版本>`，成功替换后自动清理；日志写入 `update.log`。若更新失败后原目录为空，旁边会留有完整的 `LuluDesktopPet.old` 备份，把它改名为 `LuluDesktopPet` 即可恢复旧版本。
 
 ### 专注模式 🍊
 
@@ -207,18 +208,18 @@ scripts/         素材处理和辅助脚本
 
 ```bash
 GITHUB_TOKEN=你的token .venv/Scripts/python.exe scripts/publish_update.py \
-  --repo 0lieno0/luludeskpet --version 1.08 \
-  --zip D:/lulu/north-cell-release/LuluDesktopPet-v1.08.zip \
+  --repo 0lieno0/luludeskpet --version 1.09 \
+  --zip D:/lulu/north-cell-release/LuluDesktopPet-v1.09.zip \
   --notes "更新说明" --publish
 ```
 
-脚本会在 GitHub 创建/复用 `v1.08` Release，上传 `LuluDesktopPet-v1.08.zip` 和 `latest.json`；朋友端点击 `检查更新` 即可同步。只生成 `latest.json` 不上传时去掉 `--publish` 与 token 即可。
+脚本会在 GitHub 创建/复用 `v1.09` Release，上传 `LuluDesktopPet-v1.09.zip` 和 `latest.json`；朋友端点击 `检查更新` 即可同步。只生成 `latest.json` 不上传时去掉 `--publish` 与 token 即可。
 
-没有 token 时也可以在 GitHub 网页手动发布：进入仓库的 Releases → 新建 `v1.08` 标签的 Release（不要勾选 prerelease）→ 上传 `LuluDesktopPet-v1.08.zip` 和 `latest.json` 两个附件 → Publish release。`releases/latest` 会自动指向这个版本。
+没有 token 时也可以在 GitHub 网页手动发布：进入仓库的 Releases → 新建 `v1.09` 标签的 Release（不要勾选 prerelease）→ 上传 `LuluDesktopPet-v1.09.zip` 和 `latest.json` 两个附件 → Publish release。`releases/latest` 会自动指向这个版本。
 
 ## 版本管理
 
-- 主分支固定为 `lulu`，只接受验证通过后的合并；所有更新都从 `lulu` 切出功能分支开发。目前版本号记录在 `VERSION` 文件与 Git tag 中（初始版本 `v1.00`，当前 `v1.08`）。
+- 主分支固定为 `lulu`，只接受验证通过后的合并；所有更新都从 `lulu` 切出功能分支开发。目前版本号记录在 `VERSION` 文件与 Git tag 中（初始版本 `v1.00`，当前 `v1.09`）。
 - 工作流程：
   1. 从主分支切新分支：`git switch lulu && git switch -c feat/xxx`
   2. 开发并运行测试：`QT_QPA_PLATFORM=offscreen .venv/Scripts/python.exe -m unittest discover -s tests`
