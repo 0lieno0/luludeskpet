@@ -537,10 +537,6 @@ class PetWindow(QWidget):
             self.update()
             return
         if self._motion_paused:
-            if self.motion.mode == MotionMode.FALLING:
-                self._motion_frame = self.motion.tick()
-                self.move(self._motion_frame.x, self._motion_frame.y)
-                self._apply_character_for_mode(self._motion_frame.mode)
             self.update()
             return
         self._motion_frame = self.motion.tick()

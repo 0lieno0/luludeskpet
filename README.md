@@ -148,7 +148,7 @@ assets/lulu_FocusMode/
 - `config/focus_records.json` 保存专注模式学习记录。
 - `config/*_records.json` 保存各小游戏最高纪录；这些文件由游戏运行时按需创建。
 
-更换形象菜单使用 `assets/lulu_transparent_gifs/` 下的透明 GIF。默认形象、游泳形象、睡衣形象和新增形象入口在 `lulu_pet/pet_window.py` 中维护（当前默认/主形象为 `qq_lulu_12.gif`，即编号 #126；“得瑟噜噜”为原版默认形象 `lulu_transparent_09.gif`，编号 #111；拖拽/下落形象为 `640 (1).gif`，即编号 #4；当菜单勾选“暂停移动”时，拖拽和下落保持当前主形象，不再切换为 #4）。菜单里的“全部形象（N个）…”会打开 `lulu_pet/character_gallery.py` 的缩略图选择窗，自动收录 `assets/lulu_transparent_gifs/` 中的全部 GIF，编号与确认图一致（映射见 `assets/character_index.json`）；点击卡片即时换形象且窗口保持打开，可连续点选，点“关闭”或右上角 × 退出；新增 GIF 放进该目录即可自动出现在图库中，另外仍可在 `EXTRA_CHARACTER_GIFS` 里补充常用快捷入口。
+更换形象菜单使用 `assets/lulu_transparent_gifs/` 下的透明 GIF。默认形象、游泳形象、睡衣形象和新增形象入口在 `lulu_pet/pet_window.py` 中维护（当前默认/主形象为 `qq_lulu_12.gif`，即编号 #126；“得瑟噜噜”为原版默认形象 `lulu_transparent_09.gif`，编号 #111；拖拽/下落形象为 `640 (1).gif`，即编号 #4；当菜单勾选“暂停移动”时，拖拽不切换形象（保持当前主形象），松手后停在原地不下落）。菜单里的“全部形象（N个）…”会打开 `lulu_pet/character_gallery.py` 的缩略图选择窗，自动收录 `assets/lulu_transparent_gifs/` 中的全部 GIF，编号与确认图一致（映射见 `assets/character_index.json`）；点击卡片即时换形象且窗口保持打开，可连续点选，点“关闭”或右上角 × 退出；新增 GIF 放进该目录即可自动出现在图库中，另外仍可在 `EXTRA_CHARACTER_GIFS` 里补充常用快捷入口。
 
 项目结构：
 
