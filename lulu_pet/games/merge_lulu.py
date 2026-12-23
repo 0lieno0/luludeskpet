@@ -81,6 +81,13 @@ WAKE_SPEED = 24.0
 SLEEP_DELAY_SECONDS = 0.3
 CONTACT_DAMPING = 0.4
 CONTACT_DAMPING_SPEED = 220.0
+# 支撑接触只压制法向速度；切向保留让球能沿坡滑下（滚动摩擦）。
+CONTACT_TANGENT_DAMPING = 0.85
+# 静摩擦：被两侧以上托住（凹槽）时坡面与水平夹角小于 atan(0.7)≈35° 能停住；
+# 只靠单颗球托着时几乎无摩擦（约 11°），偏一点就会沿球面滑下去。
+CONTACT_STATIC_FRICTION = 0.7
+CONTACT_SINGLE_FRICTION = 0.2
+CONTACT_GRIP_SPEED = 30.0
 
 DROP_COOLDOWN_SECONDS = 0.6
 DROP_HANG_GUARD_SECONDS = 0.8
@@ -276,8 +283,9 @@ class MergeWorld:
                 self._resolve_collisions()
             for ball in self.balls:
                 self._apply_bounds(ball)
-            self._apply_contact_damping()
-            self._update_sleep(substep)
+            supports = self._compute_supports()
+            self._apply_contact_damping(supports)
+            self._update_sleep(substep, supports)
             if self.game_over:
                 break
         self._update_danger(dt)
@@ -474,16 +482,22 @@ class MergeWorld:
                 b.vx += friction * inv_b * tx
                 b.vy += friction * inv_b * ty
 
-    def _apply_contact_damping(self) -> None:
-        """只对“下方有支撑”的球做阻尼，消除整堆一起缓慢下坠的残留速度。"""
+    def _compute_supports(self) -> list[tuple[bool, float, float, int]]:
+        """返回每个球的支撑情况：(是否有支撑, 支撑法向 x, 支撑法向 y, 支撑接触数)。
+
+        支撑法向由支撑物指向球心（朝上），用于把速度拆成法向/切向分量。
+        """
         balls = self.balls
         count = len(balls)
-        supported = [False] * count
+        supports: list[tuple[bool, float, float, int]] = [(False, 0.0, -1.0, 0)] * count
         for i in range(count):
             a = balls[i]
+            nx_total = 0.0
+            ny_total = 0.0
+            contacts = 0
             if a.y + a.radius >= self.height - 0.5:
-                supported[i] = True
-                continue
+                nx_total, ny_total = 0.0, -1.0
+                contacts += 1
             for j in range(count):
                 if i == j:
                     continue
@@ -493,30 +507,53 @@ class MergeWorld:
                     continue
                 dx = b.x - a.x
                 reach = a.radius + b.radius + 0.5
-                if dx * dx + dy * dy <= reach * reach:
-                    dist = math.sqrt(dx * dx + dy * dy) or 1e-6
-                    if dy / dist >= 0.35:
-                        supported[i] = True
-                        break
-        for i in range(count):
-            ball = balls[i]
-            if not supported[i] or ball.sleeping or ball.speed >= CONTACT_DAMPING_SPEED:
-                continue
-            ball.vx *= CONTACT_DAMPING
-            ball.vy *= CONTACT_DAMPING
+                dist2 = dx * dx + dy * dy
+                if dist2 > reach * reach:
+                    continue
+                dist = math.sqrt(dist2) or 1e-6
+                if dy / dist < 0.35:
+                    continue
+                # 由支撑球指向本球的法向：本球被托住的方向（朝上）。
+                nx_total += (a.x - b.x) / dist
+                ny_total += (a.y - b.y) / dist
+                contacts += 1
+            length = math.hypot(nx_total, ny_total)
+            if contacts and length > 1e-6:
+                supports[i] = (True, nx_total / length, ny_total / length, contacts)
+        return supports
 
-    def _update_sleep(self, h: float) -> None:
-        for ball in self.balls:
+    def _apply_contact_damping(self, supports: list[tuple[bool, float, float, int]]) -> None:
+        """对有支撑的球做接触阻尼：压住法向速度，切向按摩擦角决定锁住或滑落。"""
+        for index, ball in enumerate(self.balls):
+            supported, nx, ny, contacts = supports[index]
+            if not supported or ball.sleeping or ball.speed >= CONTACT_DAMPING_SPEED:
+                continue
+            tx, ty = -ny, nx
+            vn = (ball.vx * nx + ball.vy * ny) * CONTACT_DAMPING
+            vt = ball.vx * tx + ball.vy * ty
+            friction = CONTACT_STATIC_FRICTION if contacts >= 2 else CONTACT_SINGLE_FRICTION
+            if abs(vt) < CONTACT_GRIP_SPEED and abs(nx) <= friction * abs(ny):
+                # 缓坡 / 凹槽：静摩擦足够，切向速度直接锁住，球能稳定叠住。
+                vt = 0.0
+            else:
+                # 陡坡或单球托着：切向保留，球沿斜面滑下去。
+                vt *= CONTACT_TANGENT_DAMPING
+            ball.vx = vn * nx + vt * tx
+            ball.vy = vn * ny + vt * ty
+
+    def _update_sleep(self, h: float, supports: list[tuple[bool, float, float, int]]) -> None:
+        for index, ball in enumerate(self.balls):
+            supported = supports[index][0]
             speed = ball.speed
             if ball.sleeping:
-                if speed > WAKE_SPEED:
+                if not supported or speed > WAKE_SPEED:
                     ball.sleeping = False
                     ball.sleep_timer = 0.0
                 else:
                     ball.vx = 0.0
                     ball.vy = 0.0
                 continue
-            if speed < LOW_SPEED_SLEEP:
+            if supported and speed < LOW_SPEED_SLEEP:
                 ball.sleep_timer += h
                 if ball.sleep_timer >= SLEEP_DELAY_SECONDS:
                     ball.sleeping = True

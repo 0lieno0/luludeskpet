@@ -268,6 +268,37 @@ class MergePhysicsTests(unittest.TestCase):
         self.assertLess(max_overlap, 0.5)
         self.assertFalse(world.game_over)
 
+    def test_ball_on_curved_slope_slides_down_instead_of_sticking(self):
+        world = MergeWorld(seed=1)
+        big_radius = radius_for_level(8)
+        small_radius = radius_for_level(2)
+        base_x, base_y = 150.0, FIELD_HEIGHT - big_radius
+        world.spawn_ball(base_x, base_y, 8, age=2.0)
+        angle = math.radians(-55)
+        ball = world.spawn_ball(
+            base_x + (big_radius + small_radius) * math.cos(angle),
+            base_y + (big_radius + small_radius) * math.sin(angle),
+            2,
+            dropped=True,
+        )
+        start_y = ball.y
+        settle(world, 4.0)
+        self.assertGreater(ball.y - start_y, 60.0)
+        self.assertAlmostEqual(ball.y, FIELD_HEIGHT - small_radius, delta=1.5)
+
+    def test_sleeping_ball_falls_after_support_is_removed(self):
+        world = MergeWorld(seed=1)
+        base_radius = radius_for_level(5)
+        base = world.spawn_ball(200, FIELD_HEIGHT - base_radius, 5, age=2.0)
+        top = world.spawn_ball(200, FIELD_HEIGHT - base_radius * 2 - 0.5, 2, age=2.0)
+        settle(world, 2.0)
+        self.assertTrue(top.sleeping)
+        world.balls.remove(base)
+        settle(world, 0.1)
+        self.assertFalse(top.sleeping)
+        settle(world, 2.0)
+        self.assertAlmostEqual(top.y, FIELD_HEIGHT - top.radius, delta=1.5)
+
     def test_three_max_level_balls_trigger_danger_through_physics_steps(self):
         world = MergeWorld(seed=1)
         for index in range(3):
