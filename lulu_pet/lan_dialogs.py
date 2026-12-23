@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .dialog_drag import DraggableDialogMixin
 from .lan_protocol import MAX_MESSAGE_LENGTH, MAX_NAME_LENGTH, clean_text
 
 
@@ -112,9 +113,10 @@ CONSENT_TEXT = {
 }
 
 
-class _LanDialogBase(QDialog):
+class _LanDialogBase(DraggableDialogMixin, QDialog):
     def __init__(self, title: str, parent: QWidget | None = None, width: int = 336):
         super().__init__(parent)
+        self.init_drag_support()
         self.setObjectName("lanDialog")
         self.setWindowTitle(title)
         self.setModal(True)
@@ -159,15 +161,6 @@ class _LanDialogBase(QDialog):
         self.body.addSpacing(2)
         self.body.addLayout(buttons)
 
-    def center_on_parent(self) -> None:
-        parent = self.parentWidget()
-        self.adjustSize()
-        if parent is not None and parent.isVisible():
-            anchor = parent.frameGeometry()
-            frame = self.frameGeometry()
-            frame.moveCenter(anchor.center())
-            self.move(frame.topLeft())
-
 
 class LanConsentDialog(_LanDialogBase):
     def __init__(self, peer_name: str, action: str, text: str = "", parent: QWidget | None = None):
@@ -188,7 +181,7 @@ class LanConsentDialog(_LanDialogBase):
             self.quote_label.setWordWrap(True)
             self.body.addWidget(self.quote_label)
         self.add_buttons("拒绝", "接受")
-        self.center_on_parent()
+        self.center_on_screen()
 
     @classmethod
     def ask(cls, peer_name: str, action: str, text: str = "", parent: QWidget | None = None) -> bool:
@@ -213,7 +206,7 @@ class LanMessageDialog(_LanDialogBase):
         self.body.addWidget(hint)
         self.body.addWidget(self.input)
         self.add_buttons("取消", "发送")
-        self.center_on_parent()
+        self.center_on_screen()
 
     def _accept_if_text(self) -> None:
         if clean_text(self.input.text()):
@@ -246,7 +239,7 @@ class LanNameDialog(_LanDialogBase):
         self.body.addWidget(hint)
         self.body.addWidget(self.input)
         self.add_buttons("取消", "保存")
-        self.center_on_parent()
+        self.center_on_screen()
 
     def _accept_if_text(self) -> None:
         if self.input.text().strip():

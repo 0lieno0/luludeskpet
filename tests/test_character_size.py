@@ -7,7 +7,8 @@ from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+from PySide6.QtGui import QMouseEvent
 from PySide6.QtWidgets import QApplication, QDialog, QLabel, QPushButton
 
 from lulu_pet.assets import AssetManager
@@ -306,6 +307,56 @@ class CharacterSizeDialogTests(unittest.TestCase):
         self.assertEqual(buttons.get("closeButton"), "\u00d7")
         hints = [label.text() for label in dialog.findChildren(QLabel) if label.objectName() == "hintLabel"]
         self.assertEqual(hints, ["拖动滑块调节噜噜的大小（50%–500%）"])
+
+    def test_size_dialog_starts_centered_on_screen_and_can_be_dragged(self):
+        dialog = CharacterSizeDialog(100)
+        screen = QApplication.primaryScreen().availableGeometry()
+        center = dialog.frameGeometry().center()
+        self.assertLessEqual(abs(center.x() - screen.center().x()), 12)
+        self.assertLessEqual(abs(center.y() - screen.center().y()), 12)
+
+        dialog.show()
+        self.app.processEvents()
+        start = dialog.pos()
+        local = QPoint(24, 16)
+        global_start = QPointF(dialog.mapToGlobal(local))
+        QApplication.sendEvent(
+            dialog,
+            QMouseEvent(
+                QEvent.MouseButtonPress,
+                QPointF(local),
+                global_start,
+                Qt.LeftButton,
+                Qt.LeftButton,
+                Qt.NoModifier,
+            ),
+        )
+        global_end = QPointF(global_start.x() + 40, global_start.y() - 25)
+        QApplication.sendEvent(
+            dialog,
+            QMouseEvent(
+                QEvent.MouseMove,
+                QPointF(local.x() + 40, local.y() - 25),
+                global_end,
+                Qt.NoButton,
+                Qt.LeftButton,
+                Qt.NoModifier,
+            ),
+        )
+        QApplication.sendEvent(
+            dialog,
+            QMouseEvent(
+                QEvent.MouseButtonRelease,
+                QPointF(local.x() + 40, local.y() - 25),
+                global_end,
+                Qt.LeftButton,
+                Qt.NoButton,
+                Qt.NoModifier,
+            ),
+        )
+        self.app.processEvents()
+        self.assertEqual(dialog.pos() - start, QPoint(40, -25))
+        dialog.close()
 
     def test_settings_dialog_keeps_character_and_scale_fields(self):
         settings = replace(default_settings(), character_file="640 (1).gif", character_scale_percent=140)

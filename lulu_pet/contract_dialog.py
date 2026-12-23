@@ -3,6 +3,8 @@ from __future__ import annotations
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout
 
+from .dialog_drag import DraggableDialogMixin
+
 
 LULU_CONTRACT_DIALOG_STYLE = """
 QDialog#contractDialog {
@@ -80,9 +82,10 @@ QPushButton#closeButton {
 """
 
 
-class ContractDialog(QDialog):
+class ContractDialog(DraggableDialogMixin, QDialog):
     def __init__(self, current_name: str, parent=None):
         super().__init__(parent)
+        self.init_drag_support()
         self.setObjectName("contractDialog")
         self.setWindowTitle("签订契约")
         self.setModal(True)
@@ -136,6 +139,7 @@ class ContractDialog(QDialog):
         layout.addWidget(self.name_edit)
         layout.addSpacing(2)
         layout.addLayout(buttons)
+        self.center_on_screen()
 
     @classmethod
     def get_contract_name(cls, current_name: str, parent=None) -> tuple[str, bool]:
