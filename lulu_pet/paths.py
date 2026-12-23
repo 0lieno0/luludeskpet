@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
+
+APP_DIR_NAME = "LuluDesktopPet"
 
 
 def project_root() -> Path:
@@ -13,3 +16,20 @@ def project_root() -> Path:
 def resource_path(*parts: str) -> Path:
     base = Path(getattr(sys, "_MEIPASS", project_root()))
     return base.joinpath(*parts)
+
+
+def user_data_dir() -> Path:
+    """Writable user data folder that survives replacing the release folder."""
+    if getattr(sys, "frozen", False):
+        base = os.environ.get("APPDATA") or os.environ.get("LOCALAPPDATA")
+        if base:
+            return Path(base) / APP_DIR_NAME
+    return project_root() / "config"
+
+
+def user_settings_path() -> Path:
+    return user_data_dir() / "settings.json"
+
+
+def legacy_settings_path() -> Path:
+    return resource_path("config", "settings.json")

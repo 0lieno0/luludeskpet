@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from .models import PetSettings
+from .paths import legacy_settings_path, user_settings_path
 
 
 DEFAULT_SETTINGS: dict[str, Any] = {
@@ -15,6 +16,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "autostart": False,
     "motion_speed_percent": 100,
     "contract_name": "shouting",
+    "character_file": "qq_lulu_12.gif",
 }
 
 
@@ -48,6 +50,7 @@ class SettingsStore:
                 220,
             ),
             contract_name=_contract_name(data.get("contract_name")),
+            character_file=_character_file(data.get("character_file")),
         )
 
     def save(self, settings: PetSettings) -> None:
@@ -60,8 +63,11 @@ class SettingsStore:
             "autostart": settings.autostart,
             "motion_speed_percent": settings.motion_speed_percent,
             "contract_name": settings.contract_name,
+            "character_file": settings.character_file,
         }
-        self.path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+        temp_path = self.path.with_name(self.path.name + ".tmp")
+        temp_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+        temp_path.replace(self.path)
 
 
 def _window_size(value: Any) -> tuple[int, int]:
@@ -90,3 +96,35 @@ def _contract_name(value: Any) -> str:
         return str(DEFAULT_SETTINGS["contract_name"])
     name = value.strip()
     return name[:12] if name else str(DEFAULT_SETTINGS["contract_name"])
+
+
+def _character_file(value: Any) -> str:
+    fallback = str(DEFAULT_SETTINGS["character_file"])
+    if not isinstance(value, str):
+        return fallback
+    name = value.strip()
+    if not name or "/" in name or "\\" in name:
+        return fallback
+    if Path(name).name != name or not name.lower().endswith(".gif"):
+        return fallback
+    return name
+
+
+def migrate_legacy_settings(target: Path, legacy: Path) -> bool:
+    """Copy packaged/source settings into the user data folder on first run."""
+    target = Path(target)
+    legacy = Path(legacy)
+    if target == legacy or target.exists() or not legacy.is_file():
+        return False
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(legacy.read_bytes())
+    except OSError:
+        return False
+    return True
+
+
+def ensure_user_settings_path() -> Path:
+    target = user_settings_path()
+    migrate_legacy_settings(target, legacy_settings_path())
+    return target

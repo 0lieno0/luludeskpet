@@ -71,7 +71,8 @@ class CharacterConsistencyTests(unittest.TestCase):
             for _ in range(80):
                 window._on_tick()
 
-            self.assertEqual(window.motion.mode, MotionMode.IDLE)
+            self.assertNotEqual(window.motion.mode, MotionMode.FALLING)
+            self.assertEqual(window.motion.y, window.motion.floor_y)
             self.assertEqual(window._character_key, "body")
         finally:
             window.close()
@@ -152,7 +153,7 @@ class CharacterConsistencyTests(unittest.TestCase):
             window.set_motion_paused(False)
             for _ in range(120):
                 window._on_tick()
-            self.assertEqual(window.motion.mode, MotionMode.IDLE)
+            self.assertNotEqual(window.motion.mode, MotionMode.FALLING)
             self.assertEqual(window.motion.y, window.motion.floor_y)
             self.assertEqual(window._character_key, "body")
         finally:

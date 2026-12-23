@@ -1,9 +1,12 @@
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from lulu_pet.settings import DEFAULT_SETTINGS, SettingsStore
+from lulu_pet import paths
+from lulu_pet.settings import DEFAULT_SETTINGS, SettingsStore, migrate_legacy_settings
 
 
 class SettingsStoreTests(unittest.TestCase):
@@ -89,6 +92,83 @@ class SettingsStoreTests(unittest.TestCase):
 
             saved = json.loads(path.read_text(encoding="utf-8"))
             self.assertEqual(saved["contract_name"], "露露")
+
+    def test_character_file_round_trips(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "settings.json"
+            store = SettingsStore(path)
+            settings = store.load()
+            settings = type(settings)(
+                window_size=settings.window_size,
+                always_on_top=settings.always_on_top,
+                speech_interval_seconds=settings.speech_interval_seconds,
+                edge_snap=settings.edge_snap,
+                autostart=settings.autostart,
+                motion_speed_percent=settings.motion_speed_percent,
+                contract_name=settings.contract_name,
+                character_file="640 (1).gif",
+            )
+
+            store.save(settings)
+            reloaded = store.load()
+
+            self.assertEqual(reloaded.character_file, "640 (1).gif")
+            saved = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(saved["character_file"], "640 (1).gif")
+
+    def test_old_settings_without_character_file_default_to_126(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "settings.json"
+            path.write_text(json.dumps({"contract_name": "小露"}), encoding="utf-8")
+
+            settings = SettingsStore(path).load()
+
+            self.assertEqual(settings.character_file, "qq_lulu_12.gif")
+            self.assertEqual(settings.contract_name, "小露")
+
+    def test_invalid_character_file_returns_default(self):
+        for value in ("", "   ", None, 123, "../../evil.gif", "sub/a.gif", "not-a-gif.txt", r"a\b.gif"):
+            with self.subTest(value=value), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "settings.json"
+                path.write_text(json.dumps({"character_file": value}), encoding="utf-8")
+
+                settings = SettingsStore(path).load()
+
+                self.assertEqual(settings.character_file, "qq_lulu_12.gif")
+
+    def test_migrate_legacy_settings_copies_once_and_keeps_existing_target(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            legacy = tmp_path / "legacy" / "settings.json"
+            legacy.parent.mkdir(parents=True)
+            legacy.write_text(json.dumps({"contract_name": "cc", "character_file": "640 (1).gif"}), encoding="utf-8")
+            target = tmp_path / "user" / "settings.json"
+
+            self.assertTrue(migrate_legacy_settings(target, legacy))
+            self.assertTrue(target.is_file())
+            self.assertEqual(SettingsStore(target).load().contract_name, "cc")
+            self.assertEqual(SettingsStore(target).load().character_file, "640 (1).gif")
+
+            # 目标已存在时不再被旧配置覆盖
+            self.assertFalse(migrate_legacy_settings(target, legacy))
+            self.assertEqual(SettingsStore(target).load().contract_name, "cc")
+
+    def test_migrate_legacy_settings_ignores_missing_legacy_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "user" / "settings.json"
+
+            self.assertFalse(migrate_legacy_settings(target, Path(tmp) / "missing.json"))
+            self.assertFalse(target.exists())
+
+    def test_frozen_build_stores_user_settings_under_appdata(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(paths.sys, "frozen", True, create=True), mock.patch.dict(
+            os.environ, {"APPDATA": tmp}
+        ):
+            self.assertEqual(paths.user_settings_path(), Path(tmp) / "LuluDesktopPet" / "settings.json")
+
+    def test_source_run_keeps_settings_in_project_config(self):
+        with mock.patch.dict(os.environ, {"APPDATA": "Z:/should-not-be-used"}, clear=False):
+            self.assertEqual(paths.user_settings_path(), paths.project_root() / "config" / "settings.json")
 
 
 if __name__ == "__main__":
