@@ -1,0 +1,230 @@
+"""局域网互动协议的纯数据处理：只做校验与序列化，不碰网络和界面。"""
+from __future__ import annotations
+
+import json
+import re
+import uuid
+from typing import Any
+
+
+LAN_MAGIC = "lulu-lan-pet"
+LAN_PROTOCOL_VERSION = 1
+DEFAULT_DISCOVERY_PORT = 45811
+MAX_DATAGRAM_BYTES = 2048
+MAX_LINE_BYTES = 4096
+MAX_NAME_LENGTH = 16
+MAX_MESSAGE_LENGTH = 60
+PROMPT_RATE_LIMIT = 4
+PROMPT_RATE_WINDOW_SECONDS = 30.0
+CONSENT_TIMEOUT_SECONDS = 35.0
+REQUEST_TIMEOUT_SECONDS = 40.0
+
+LAN_ACTIONS = ("poke", "message", "visit")
+LAN_STATUSES = ("online", "focus", "rest")
+DEFAULT_DISPLAY_NAME = "噜噜小伙伴"
+DEFAULT_CHARACTER_FILE = "qq_lulu_12.gif"
+
+_PEER_ID_PATTERN = re.compile(r"^[0-9a-f]{8,64}$")
+_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def new_peer_id() -> str:
+    return uuid.uuid4().hex
+
+
+def new_request_id() -> str:
+    return uuid.uuid4().hex
+
+
+def clean_name(value: Any, fallback: str = DEFAULT_DISPLAY_NAME) -> str:
+    if not isinstance(value, str):
+        return fallback
+    text = " ".join(_CONTROL_CHARS.sub(" ", value).split())
+    text = text[:MAX_NAME_LENGTH].strip()
+    return text or fallback
+
+
+def clean_peer_id(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    text = value.strip().lower()
+    return text if _PEER_ID_PATTERN.fullmatch(text) else None
+
+
+def clean_character_file(value: Any) -> str:
+    if not isinstance(value, str):
+        return ""
+    name = value.strip()
+    if not name or len(name) > 120 or "/" in name or "\\" in name:
+        return ""
+    if ".." in name or not name.lower().endswith(".gif"):
+        return ""
+    return name
+
+
+def clean_text(value: Any) -> str:
+    if not isinstance(value, str):
+        return ""
+    text = " ".join(_CONTROL_CHARS.sub(" ", value).split())
+    return text[:MAX_MESSAGE_LENGTH].strip()
+
+
+def clean_status(value: Any) -> str:
+    return value if value in LAN_STATUSES else "online"
+
+
+def clean_action(value: Any) -> str:
+    return value if value in LAN_ACTIONS else ""
+
+
+def clean_port(value: Any) -> int:
+    try:
+        port = int(value)
+    except (TypeError, ValueError):
+        return 0
+    return port if 1 <= port <= 65535 else 0
+
+
+def clean_request_id(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    text = value.strip().lower()
+    if len(text) < 8 or len(text) > 64:
+        return None
+    allowed = "abcdefghijklmnopqrstuvwxyz0123456789_-"
+    return text if all(ch in allowed for ch in text) else None
+
+
+def _valid_magic(payload: Any) -> bool:
+    if not isinstance(payload, dict):
+        return False
+    if payload.get("magic") != LAN_MAGIC:
+        return False
+    if payload.get("v") != LAN_PROTOCOL_VERSION:
+        return False
+    return True
+
+
+def encode_line(payload: dict[str, Any]) -> bytes:
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8") + b"\n"
+
+
+def decode_json_line(line: bytes) -> dict[str, Any] | None:
+    if not isinstance(line, (bytes, bytearray)) or len(line) > MAX_LINE_BYTES:
+        return None
+    try:
+        payload = json.loads(bytes(line).decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def build_beacon(
+    peer_id: str,
+    name: str,
+    character_file: str,
+    tcp_port: int,
+    status: str = "online",
+) -> dict[str, Any]:
+    return {
+        "magic": LAN_MAGIC,
+        "v": LAN_PROTOCOL_VERSION,
+        "kind": "beacon",
+        "peer_id": peer_id,
+        "name": clean_name(name),
+        "character_file": clean_character_file(character_file) or DEFAULT_CHARACTER_FILE,
+        "tcp_port": clean_port(tcp_port),
+        "status": clean_status(status),
+    }
+
+
+def parse_beacon(data: bytes) -> dict[str, Any] | None:
+    if not isinstance(data, (bytes, bytearray)) or len(data) > MAX_DATAGRAM_BYTES:
+        return None
+    try:
+        payload = json.loads(bytes(data).decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    if not _valid_magic(payload) or payload.get("kind") != "beacon":
+        return None
+    peer_id = clean_peer_id(payload.get("peer_id"))
+    tcp_port = clean_port(payload.get("tcp_port"))
+    if peer_id is None or tcp_port == 0:
+        return None
+    return {
+        "peer_id": peer_id,
+        "name": clean_name(payload.get("name")),
+        "character_file": clean_character_file(payload.get("character_file")) or DEFAULT_CHARACTER_FILE,
+        "tcp_port": tcp_port,
+        "status": clean_status(payload.get("status")),
+    }
+
+
+def build_request(
+    request_id: str,
+    peer_id: str,
+    name: str,
+    action: str,
+    text: str = "",
+) -> dict[str, Any]:
+    return {
+        "magic": LAN_MAGIC,
+        "v": LAN_PROTOCOL_VERSION,
+        "kind": "request",
+        "request_id": request_id,
+        "peer_id": peer_id,
+        "name": clean_name(name),
+        "action": clean_action(action),
+        "text": clean_text(text) if action == "message" else "",
+    }
+
+
+def parse_request(payload: Any) -> dict[str, Any] | None:
+    if not _valid_magic(payload) or payload.get("kind") != "request":
+        return None
+    request_id = clean_request_id(payload.get("request_id"))
+    peer_id = clean_peer_id(payload.get("peer_id"))
+    action = clean_action(payload.get("action"))
+    if request_id is None or peer_id is None or not action:
+        return None
+    text = clean_text(payload.get("text")) if action == "message" else ""
+    if action == "message" and not text:
+        return None
+    return {
+        "request_id": request_id,
+        "peer_id": peer_id,
+        "name": clean_name(payload.get("name")),
+        "action": action,
+        "text": text,
+    }
+
+
+def build_response(request_id: str, accepted: bool, reason: str = "") -> dict[str, Any]:
+    return {
+        "magic": LAN_MAGIC,
+        "v": LAN_PROTOCOL_VERSION,
+        "kind": "response",
+        "request_id": request_id,
+        "accepted": bool(accepted),
+        "reason": clean_reason(reason),
+    }
+
+
+def parse_response(payload: Any) -> dict[str, Any] | None:
+    if not _valid_magic(payload) or payload.get("kind") != "response":
+        return None
+    request_id = clean_request_id(payload.get("request_id"))
+    if request_id is None:
+        return None
+    return {
+        "request_id": request_id,
+        "accepted": bool(payload.get("accepted", False)),
+        "reason": clean_reason(payload.get("reason")),
+    }
+
+
+def clean_reason(value: Any) -> str:
+    if not isinstance(value, str):
+        return ""
+    text = _CONTROL_CHARS.sub("", value).strip().lower()
+    return text[:32]

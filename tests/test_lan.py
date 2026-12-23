@@ -1,0 +1,587 @@
+import json
+import os
+import queue
+import socket
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtWidgets import QApplication, QPushButton
+
+from lulu_pet.lan_controller import LanController
+import lulu_pet.lan_controller as lan_controller_module
+from lulu_pet.lan_dialogs import LanConsentDialog, LanMessageDialog, LanNameDialog
+from lulu_pet.lan_guest import LanGuestWindow, _resolve_guest_gif
+from lulu_pet.lan_protocol import (
+    DEFAULT_CHARACTER_FILE,
+    LAN_MAGIC,
+    LAN_PROTOCOL_VERSION,
+    MAX_DATAGRAM_BYTES,
+    MAX_LINE_BYTES,
+    MAX_MESSAGE_LENGTH,
+    build_beacon,
+    build_request,
+    build_response,
+    clean_character_file,
+    clean_name,
+    clean_text,
+    decode_json_line,
+    encode_line,
+    new_peer_id,
+    new_request_id,
+    parse_beacon,
+    parse_request,
+    parse_response,
+)
+from lulu_pet.lan_service import IncomingRequest, LanOutcome, LanPeer, LanService
+from lulu_pet.lan_store import LanIdentity, LanStore
+from lulu_pet.assets import AssetManager
+from lulu_pet.controller import PetController
+from lulu_pet.pet_window import PetWindow
+from lulu_pet.settings import SettingsStore
+from tests.test_menus import action_texts, default_settings, submenu_by_text
+
+
+def wait_until(predicate, timeout: float = 5.0, interval: float = 0.03) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(interval)
+    return bool(predicate())
+
+
+class LanProtocolTests(unittest.TestCase):
+    def test_beacon_round_trip_and_validation(self):
+        raw = build_beacon("a" * 32, "  小明\n ", "640 (1).gif", 50001, "focus")
+        data = encode_line(raw)
+        parsed = parse_beacon(data)
+        self.assertEqual(
+            parsed,
+            {
+                "peer_id": "a" * 32,
+                "name": "小明",
+                "character_file": "640 (1).gif",
+                "tcp_port": 50001,
+                "status": "focus",
+            },
+        )
+
+    def test_beacon_rejects_bad_payloads(self):
+        good = build_beacon("a" * 32, "小明", "qq_lulu_12.gif", 50001)
+        cases = [
+            b"",
+            b"not json",
+            (b"x" * (MAX_DATAGRAM_BYTES + 1)),
+            encode_line(dict(good, magic="other")),
+            encode_line(dict(good, v=LAN_PROTOCOL_VERSION + 1)),
+            encode_line(dict(good, kind="request")),
+            encode_line(dict(good, peer_id="../../etc")),
+            encode_line(dict(good, tcp_port=0)),
+            encode_line(dict(good, tcp_port="99999")),
+        ]
+        for data in cases:
+            with self.subTest(data=data[:40]):
+                self.assertIsNone(parse_beacon(data))
+
+    def test_name_and_text_are_cleaned(self):
+        self.assertEqual(clean_name("  小\n明  "), "小 明")
+        self.assertEqual(clean_name(""), "噜噜小伙伴")
+        self.assertEqual(clean_name("x" * 40), "x" * 16)
+        self.assertEqual(clean_text("  你好\x00呀  " + "啊" * 80), ("你好 呀 " + "啊" * 80)[:MAX_MESSAGE_LENGTH].strip())
+
+    def test_character_file_blocks_paths(self):
+        for value in ("../evil.gif", "sub/a.gif", "a\\b.gif", "a.exe", "", None, "a..b.gif"):
+            with self.subTest(value=value):
+                self.assertEqual(clean_character_file(value), "")
+        self.assertEqual(clean_character_file("640 (1).gif"), "640 (1).gif")
+
+    def test_request_round_trip_and_message_rules(self):
+        raw = build_request("req-" + "1" * 8, "b" * 32, "小红", "message", "  晚上\n好  ")
+        parsed = parse_request(raw)
+        self.assertEqual(parsed["action"], "message")
+        self.assertEqual(parsed["text"], "晚上 好")
+        self.assertEqual(parsed["name"], "小红")
+
+        self.assertIsNone(parse_request(build_request("req-12345678", "b" * 32, "小红", "message", "   ")))
+        self.assertIsNone(parse_request(build_request("req-12345678", "b" * 32, "小红", "dance", "hi")))
+        self.assertIsNone(parse_request(build_request("bad", "b" * 32, "小红", "poke")))
+        self.assertIsNone(parse_request(build_request("req-12345678", "坏id", "小红", "poke")))
+        self.assertIsNone(parse_request(dict(raw, magic="other")))
+
+        poke = parse_request(build_request("req-12345678", "b" * 32, "小红", "poke", "ignored"))
+        self.assertEqual(poke["text"], "")
+
+    def test_response_round_trip(self):
+        request_id = "req-" + "1" * 8
+        accepted = parse_response(build_response(request_id, True, "accepted"))
+        self.assertEqual(accepted, {"request_id": request_id, "accepted": True, "reason": "accepted"})
+        rejected = parse_response(build_response(request_id, False, "busy"))
+        self.assertFalse(rejected["accepted"])
+        self.assertEqual(rejected["reason"], "busy")
+        self.assertIsNone(parse_response({"kind": "response"}))
+
+    def test_decode_line_rejects_oversized_and_non_object(self):
+        self.assertIsNone(decode_json_line(b"x" * (MAX_LINE_BYTES + 1)))
+        self.assertIsNone(decode_json_line(b"[1,2,3]"))
+        self.assertIsNone(decode_json_line(b"\xff\xfe"))
+        self.assertEqual(decode_json_line(b'{"a":1}'), {"a": 1})
+
+    def test_ids(self):
+        self.assertRegex(new_peer_id(), r"^[0-9a-f]{32}$")
+        self.assertRegex(new_request_id(), r"^[0-9a-f]{32}$")
+
+
+class LanStoreTests(unittest.TestCase):
+    def test_missing_file_creates_stable_identity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "lan.json"
+            store = LanStore(path)
+            first = store.load()
+            self.assertRegex(first.peer_id, r"^[0-9a-f]{32}$")
+            self.assertTrue(first.display_name)
+            self.assertTrue(path.is_file())
+
+            second = LanStore(path).load()
+            self.assertEqual(second.peer_id, first.peer_id)
+            self.assertEqual(second.display_name, first.display_name)
+
+    def test_display_name_round_trips_and_is_clamped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "lan.json"
+            store = LanStore(path)
+            identity = LanIdentity(peer_id=new_peer_id(), display_name="  " + "噜" * 30)
+            store.save(identity)
+            loaded = store.load()
+            self.assertEqual(loaded.peer_id, identity.peer_id)
+            self.assertEqual(loaded.display_name, "噜" * 16)
+
+    def test_corrupt_file_is_recovered(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "lan.json"
+            path.write_text("{broken", encoding="utf-8")
+            identity = LanStore(path).load()
+            self.assertRegex(identity.peer_id, r"^[0-9a-f]{32}$")
+            self.assertTrue(path.is_file())
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["peer_id"], identity.peer_id)
+
+
+class LanServiceLoopbackTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.services: list[LanService] = []
+
+    def tearDown(self):
+        for service in self.services:
+            service.stop()
+        self.tmp.cleanup()
+
+    def _service(self, name: str, **kwargs) -> LanService:
+        identity = LanIdentity(peer_id=new_peer_id(), display_name=name)
+        service = LanService(
+            identity,
+            bind_host="127.0.0.1",
+            discovery_port=0,
+            beacon_interval=0.15,
+            peer_timeout=4.0,
+            consent_timeout=2.0,
+            request_timeout=4.0,
+            prompt_rate_limit=10,
+            **kwargs,
+        )
+        self.services.append(service)
+        return service
+
+    def _start_pair(self) -> tuple[LanService, LanService]:
+        alpha = self._service("阿噜")
+        alpha.beacon_targets = []
+        alpha.set_character_file("640 (1).gif")
+        alpha.start()
+
+        beta = self._service("小蓝", beacon_targets=[("127.0.0.1", alpha.discovery_port)])
+        beta.start()
+
+        self.assertTrue(wait_until(lambda: alpha.peers() and beta.peers(), timeout=5.0))
+        return alpha, beta
+
+    def test_discovery_is_bidirectional_via_unicast_reply(self):
+        alpha, beta = self._start_pair()
+        alpha_peer = alpha.peers()[0]
+        beta_peer = beta.peers()[0]
+        self.assertEqual(alpha_peer.name, "小蓝")
+        self.assertEqual(beta_peer.name, "阿噜")
+        self.assertEqual(alpha_peer.character_file, "qq_lulu_12.gif")
+        self.assertEqual(beta_peer.character_file, "640 (1).gif")
+        self.assertEqual(beta_peer.tcp_port, alpha.tcp_port)
+
+    def test_poke_request_waits_for_consent_and_returns_accepted(self):
+        alpha, beta = self._start_pair()
+        peer_beta = alpha.peers()[0]
+        result: dict[str, tuple[bool, str]] = {}
+
+        def send():
+            result["value"] = alpha.send_request(peer_beta, "poke")
+
+        thread = threading.Thread(target=send)
+        thread.start()
+        kind, event = beta.events.get(timeout=3.0)
+        self.assertEqual(kind, "incoming")
+        self.assertIsInstance(event, IncomingRequest)
+        self.assertEqual(event.action, "poke")
+        self.assertEqual(event.peer.name, "阿噜")
+        self.assertTrue(thread.is_alive())  # 还在等对方同意
+        beta.respond(event.request_id, True)
+        thread.join(timeout=3.0)
+        self.assertEqual(result["value"], (True, "accepted"))
+
+    def test_message_rejection_and_text_delivery(self):
+        alpha, beta = self._start_pair()
+        peer_beta = alpha.peers()[0]
+
+        results: list[tuple[bool, str]] = []
+        thread = threading.Thread(
+            target=lambda: results.append(alpha.send_request(peer_beta, "message", "晚上好呀"))
+        )
+        thread.start()
+        kind, event = beta.events.get(timeout=3.0)
+        self.assertEqual(kind, "incoming")
+        self.assertEqual(event.text, "晚上好呀")
+        beta.respond(event.request_id, False, "rejected")
+        thread.join(timeout=3.0)
+        self.assertEqual(results, [(False, "rejected")])
+
+    def test_rate_limit_rejects_extra_requests_without_prompt(self):
+        alpha, beta = self._start_pair()
+        beta.prompt_rate_limit = 1
+        peer_beta = alpha.peers()[0]
+
+        def round_trip() -> tuple[bool, str]:
+            holder: list[tuple[bool, str]] = []
+            thread = threading.Thread(target=lambda: holder.append(alpha.send_request(peer_beta, "poke")))
+            thread.start()
+            kind, event = beta.events.get(timeout=3.0)
+            self.assertEqual(kind, "incoming")
+            beta.respond(event.request_id, True)
+            thread.join(timeout=3.0)
+            return holder[0]
+
+        self.assertEqual(round_trip(), (True, "accepted"))
+        self.assertEqual(alpha.send_request(peer_beta, "poke"), (False, "rate_limited"))
+        self.assertTrue(beta.events.empty())
+
+    def test_unreachable_peer_returns_error(self):
+        alpha = self._service("阿噜")
+        alpha.start()
+        dead = LanPeer("c" * 32, "幽灵", "127.0.0.1", 9, "qq_lulu_12.gif", "online", time.monotonic())
+        self.assertEqual(alpha.send_request(dead, "poke"), (False, "unreachable"))
+
+    def test_invalid_tcp_payload_is_ignored(self):
+        alpha = self._service("阿噜")
+        alpha.start()
+        with socket.create_connection(("127.0.0.1", alpha.tcp_port), timeout=2.0) as conn:
+            conn.sendall(b"not a json line\n")
+        time.sleep(0.2)
+        self.assertTrue(alpha.events.empty())
+
+    def test_announce_does_not_raise_without_targets(self):
+        alpha = self._service("阿噜")
+        alpha.beacon_targets = []
+        alpha.start()
+        alpha.announce()
+        self.assertTrue(alpha.running)
+        alpha.stop()
+        self.assertFalse(alpha.running)
+
+
+class FakeService:
+    def __init__(self, peers: list[LanPeer] | None = None):
+        self.events: queue.Queue = queue.Queue()
+        self.peer_list = list(peers or [])
+        self.responded: list[tuple[str, bool, str]] = []
+        self.sent: list[tuple[str, str, str]] = []
+        self.character = ""
+        self.identity = None
+        self.announced = 0
+        self.stopped = False
+
+    def set_character_file(self, name: str) -> None:
+        self.character = name
+
+    def set_identity(self, identity) -> None:
+        self.identity = identity
+
+    def peers(self) -> list[LanPeer]:
+        return list(self.peer_list)
+
+    def respond(self, request_id: str, accepted: bool, reason: str = "") -> None:
+        self.responded.append((request_id, accepted, reason))
+
+    def send_request(self, peer: LanPeer, action: str, text: str = "") -> tuple[bool, str]:
+        self.sent.append((peer.peer_id, action, text))
+        return True, "accepted"
+
+    def announce(self) -> None:
+        self.announced += 1
+
+    def stop(self) -> None:
+        self.stopped = True
+
+
+def _peer(peer_id: str = "b" * 32, name: str = "小红", status: str = "online", character: str = "640 (1).gif") -> LanPeer:
+    return LanPeer(peer_id, name, "127.0.0.1", 50001, character, status, time.monotonic())
+
+
+class LanControllerTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = LanStore(Path(self.tmp.name) / "lan.json")
+        self.fake = FakeService()
+        settings = default_settings()
+        controller = PetController(AssetManager(None), settings.speech_interval_seconds, settings.contract_name)
+        self.window = PetWindow(controller, settings, SettingsStore(Path(self.tmp.name) / "settings.json"))
+        self.lan = LanController(self.window, store=self.store, service=self.fake, poll_interval_ms=10 ** 9)
+        self.window.lan_controller = self.lan
+        self.window.show()
+        self.original_ask = lan_controller_module.LanConsentDialog.ask
+
+    def tearDown(self):
+        lan_controller_module.LanConsentDialog.ask = self.original_ask
+        self.lan.stop()
+        self.window.close()
+        self.tmp.cleanup()
+
+    def _ask_returning(self, value: bool):
+        calls = []
+
+        def fake_ask(peer_name, action, text="", parent=None):
+            calls.append((peer_name, action, text))
+            return value
+
+        lan_controller_module.LanConsentDialog.ask = staticmethod(fake_ask)
+        return calls
+
+    def test_accepted_poke_bubbles_and_plays_sticker(self):
+        calls = self._ask_returning(True)
+        self.fake.events.put(("incoming", IncomingRequest("req-11111111", _peer(), "poke", "")))
+        self.lan._poll()
+
+        self.assertEqual(calls, [("小红", "poke", "")])
+        self.assertEqual(self.fake.responded, [("req-11111111", True, "accepted")])
+        self.assertIn("戳了戳你", self.window._bubble.label.text())
+        self.assertTrue(self.window._sticker_active)
+
+    def test_rejected_message_does_not_bubble(self):
+        self._ask_returning(False)
+        self.fake.events.put(("incoming", IncomingRequest("req-22222222", _peer(), "message", "你好")))
+        self.lan._poll()
+
+        self.assertEqual(self.fake.responded, [("req-22222222", False, "rejected")])
+        self.assertEqual(self.window._bubble.label.text(), "")
+
+    def test_accepted_message_shows_text(self):
+        calls = self._ask_returning(True)
+        self.fake.events.put(("incoming", IncomingRequest("req-33333333", _peer(), "message", "晚上好呀")))
+        self.lan._poll()
+
+        self.assertEqual(calls, [("小红", "message", "晚上好呀")])
+        self.assertIn("晚上好呀", self.window._bubble.label.text())
+
+    def test_accepted_visit_spawns_guest_and_closes_cleanly(self):
+        self._ask_returning(True)
+        self.fake.events.put(("incoming", IncomingRequest("req-44444444", _peer(), "visit", "")))
+        self.lan._poll()
+
+        self.assertEqual(self.fake.responded, [("req-44444444", True, "accepted")])
+        self.assertEqual(len(self.lan._guests), 1)
+        guest = self.lan._guests[0]
+        self.assertTrue(guest.isVisible())
+        self.assertEqual(guest.peer_name, "小红")
+        guest.close()
+        self.app.processEvents()
+        self.assertEqual(self.lan._guests, [])
+
+    def test_focus_mode_rejects_without_prompt(self):
+        calls = self._ask_returning(True)
+        self.window._focus_active = True
+        self.fake.events.put(("incoming", IncomingRequest("req-55555555", _peer(), "visit", "")))
+        self.lan._poll()
+
+        self.assertEqual(calls, [])
+        self.assertEqual(self.fake.responded, [("req-55555555", False, "busy")])
+        self.assertEqual(self.lan._guests, [])
+
+    def test_poke_outcome_bubbles_accepted(self):
+        self.lan._handle_outcome(LanOutcome("poke", "小红", True, "accepted"))
+        self.assertIn("已戳了戳「小红」", self.window._bubble.label.text())
+        self.lan._handle_outcome(LanOutcome("poke", "小红", False, "busy"))
+        self.assertIn("正在专注", self.window._bubble.label.text())
+        self.lan._handle_outcome(LanOutcome("visit", "小红", False, "rejected"))
+        self.assertIn("拒绝了", self.window._bubble.label.text())
+        self.lan._handle_outcome(LanOutcome("message", "小红", False, "timeout"))
+        self.assertIn("没有回应", self.window._bubble.label.text())
+        self.lan._handle_outcome(LanOutcome("poke", "小红", False, "rate_limited"))
+        self.assertIn("戳得太快", self.window._bubble.label.text())
+        self.lan._handle_outcome(LanOutcome("poke", "小红", False, "unreachable"))
+        self.assertIn("不在线", self.window._bubble.label.text())
+
+    def test_poke_sends_in_background_and_reports_back(self):
+        peer = _peer()
+        self.lan.poke(peer)
+        self.assertTrue(wait_until(lambda: self.fake.sent, timeout=2.0))
+        self.assertEqual(self.fake.sent[0], (peer.peer_id, "poke", ""))
+        self.assertTrue(wait_until(lambda: not self.fake.events.empty(), timeout=2.0))
+        self.lan._poll()
+        self.assertIn("已戳了戳", self.window._bubble.label.text())
+
+    def test_send_message_uses_dialog_text(self):
+        peer = _peer()
+        original = lan_controller_module.LanMessageDialog.get_text
+        lan_controller_module.LanMessageDialog.get_text = classmethod(lambda cls, name, parent=None: "晚安")
+        try:
+            self.lan.send_message(peer)
+            self.assertTrue(wait_until(lambda: self.fake.sent, timeout=2.0))
+            self.assertEqual(self.fake.sent[0], (peer.peer_id, "message", "晚安"))
+        finally:
+            lan_controller_module.LanMessageDialog.get_text = original
+
+    def test_lan_menu_lists_peers_and_triggers_actions(self):
+        self.fake.peer_list = [_peer("b" * 32, "小红", "online"), _peer("c" * 32, "小蓝", "focus")]
+        menu = self.window.context_menu()
+        lan_menu = submenu_by_text(menu, "局域网小伙伴")
+
+        texts = action_texts(lan_menu)
+        self.assertIn("小红（在线）", texts)
+        self.assertIn("小蓝（专注中）", texts)
+        self.assertIn("刷新小伙伴", texts)
+        self.assertTrue(any(text.startswith("我的昵称：") for text in texts))
+
+        red_menu = submenu_by_text(lan_menu, "小红（在线）")
+        self.assertEqual(action_texts(red_menu), ["戳一戳", "发消息…", "请来串门"])
+        next(action for action in red_menu.actions() if action.text() == "请来串门").trigger()
+        self.assertTrue(wait_until(lambda: self.fake.sent, timeout=2.0))
+        self.assertEqual(self.fake.sent[0][1], "visit")
+
+    def test_empty_peer_list_shows_hint(self):
+        menu = self.window.context_menu()
+        lan_menu = submenu_by_text(menu, "局域网小伙伴")
+        texts = action_texts(lan_menu)
+        self.assertTrue(any("附近暂无小伙伴" in text for text in texts))
+        self.assertTrue(any(text.startswith("我的昵称：") for text in texts))
+
+    def test_menu_absent_without_lan_controller(self):
+        self.window.lan_controller = None
+        texts = action_texts(self.window.context_menu())
+        self.assertNotIn("局域网小伙伴", texts)
+
+    def test_edit_display_name_persists_and_updates_service(self):
+        original = lan_controller_module.LanNameDialog.get_name
+        lan_controller_module.LanNameDialog.get_name = classmethod(lambda cls, current, parent=None: "小噜")
+        try:
+            self.lan.edit_display_name()
+        finally:
+            lan_controller_module.LanNameDialog.get_name = original
+
+        self.assertEqual(self.lan.identity.display_name, "小噜")
+        self.assertEqual(self.fake.identity.display_name, "小噜")
+        self.assertEqual(self.store.load().display_name, "小噜")
+        self.assertIn("小噜", self.window._bubble.label.text())
+
+    def test_stop_stops_service(self):
+        self.lan.stop()
+        self.assertTrue(self.fake.stopped)
+
+    def test_unavailable_service_shows_retry(self):
+        self.lan._available = False
+        menu = self.window.context_menu()
+        lan_menu = submenu_by_text(menu, "局域网小伙伴")
+        texts = action_texts(lan_menu)
+        self.assertIn("局域网不可用（可尝试重试）", texts)
+        self.assertIn("重试启动", texts)
+
+        with mock.patch.object(lan_controller_module, "LanService", side_effect=OSError("busy")):
+            self.lan.retry_start()
+        self.assertFalse(self.lan._available)
+        self.assertIn("启动失败", self.window._bubble.label.text())
+
+
+class LanDialogAndGuestTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_consent_dialog_texts_and_theme(self):
+        dialog = LanConsentDialog("小明", "message", "今晚一起学习吗")
+        self.assertEqual(dialog.objectName(), "lanDialog")
+        self.assertIn("#FFF4DA", dialog.styleSheet())
+        self.assertIn("「小明」想对你说句话", dialog.hint_label.text())
+        self.assertEqual(dialog.quote_label.text(), "今晚一起学习吗")
+        buttons = {button.objectName(): button.text() for button in dialog.findChildren(QPushButton)}
+        self.assertEqual(buttons.get("primaryButton"), "接受")
+        self.assertEqual(buttons.get("secondaryButton"), "拒绝")
+        self.assertEqual(buttons.get("closeButton"), "×")
+
+    def test_consent_dialog_action_variants(self):
+        poke = LanConsentDialog("小明", "poke")
+        self.assertEqual(poke.hint_label.text(), "「小明」想戳一戳你")
+        visit = LanConsentDialog("小明", "visit")
+        self.assertIn("来你的桌面串门", visit.hint_label.text())
+        self.assertIsNone(visit.quote_label)
+        self.assertIsNone(poke.quote_label)
+
+    def test_message_dialog_input_limit(self):
+        dialog = LanMessageDialog("小明")
+        self.assertEqual(dialog.input.maxLength(), MAX_MESSAGE_LENGTH)
+        self.assertEqual(dialog.windowTitle(), "发消息")
+        buttons = {button.objectName(): button.text() for button in dialog.findChildren(QPushButton)}
+        self.assertEqual(buttons.get("primaryButton"), "发送")
+        self.assertEqual(buttons.get("secondaryButton"), "取消")
+
+    def test_name_dialog_limit_and_value(self):
+        dialog = LanNameDialog("旧名字")
+        self.assertEqual(dialog.input.maxLength(), 16)
+        self.assertEqual(dialog.input.text(), "旧名字")
+        buttons = {button.objectName(): button.text() for button in dialog.findChildren(QPushButton)}
+        self.assertEqual(buttons.get("primaryButton"), "保存")
+
+    def test_guest_window_emits_when_closed(self):
+        guest = LanGuestWindow("小明", "640 (1).gif", duration_ms=10 ** 6)
+        finished = []
+        guest.visitFinished.connect(lambda: finished.append(True))
+        guest.show()
+        self.app.processEvents()
+        self.assertEqual(guest.peer_name, "小明")
+        guest.close()
+        self.app.processEvents()
+        self.assertEqual(finished, [True])
+
+    def test_guest_window_invalid_character_falls_back(self):
+        self.assertEqual(_resolve_guest_gif("../evil.gif").name, DEFAULT_CHARACTER_FILE)
+        self.assertEqual(_resolve_guest_gif("missing.gif").name, DEFAULT_CHARACTER_FILE)
+        guest = LanGuestWindow("小明", "../evil.gif", duration_ms=10 ** 6)
+        guest.close()
+
+    def test_guest_window_leaves_after_duration(self):
+        from PySide6.QtCore import QEventLoop, QTimer
+
+        guest = LanGuestWindow("小明", "640 (1).gif", duration_ms=60)
+        guest.show()
+        finished = []
+        guest.visitFinished.connect(lambda: finished.append(True))
+        loop = QEventLoop()
+        QTimer.singleShot(500, loop.quit)
+        loop.exec()
+        self.assertTrue(finished)
+        self.assertFalse(guest.isVisible())
+
+
+if __name__ == "__main__":
+    unittest.main()

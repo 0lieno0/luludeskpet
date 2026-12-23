@@ -46,3 +46,8 @@ def user_cache_dir() -> Path:
 
 def updates_dir() -> Path:
     return user_cache_dir() / "updates"
+
+
+def user_lan_store_path() -> Path:
+    """LAN identity file sits next to settings so upgrades keep the same peer id."""
+    return user_data_dir() / "lan.json"
