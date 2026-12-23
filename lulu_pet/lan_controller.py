@@ -21,6 +21,7 @@ PEER_STATUS_TEXT = {
     "focus": "专注中",
     "rest": "休息中",
 }
+AUTO_ACCEPT_ACTIONS = frozenset({"poke", "message"})
 OUTCOME_TEXT = {
     "poke": "已戳了戳「{name}」",
     "message": "消息已发给「{name}」",
@@ -128,6 +129,11 @@ class LanController(QObject):
         assert self.service is not None
         if getattr(self.pet_window, "focus_mode_active", False):
             self.service.respond(request.request_id, False, "busy")
+            return
+        if request.action in AUTO_ACCEPT_ACTIONS:
+            # 戳一戳和消息不需要确认，直接收下并在形象上方冒泡。
+            self.service.respond(request.request_id, True, "accepted")
+            self._apply_incoming(request)
             return
         self._busy = True
         try:

@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from .dialog_drag import DraggableDialogMixin
 from .models import (
     CHARACTER_SCALE_MAX_PERCENT,
     CHARACTER_SCALE_MIN_PERCENT,
@@ -136,13 +137,14 @@ QPushButton#closeButton:hover {
 """
 
 
-class CharacterSizeDialog(QDialog):
+class CharacterSizeDialog(DraggableDialogMixin, QDialog):
     """Themed slider dialog that reports the chosen character scale percentage live."""
 
     percentChanged = Signal(int)
 
     def __init__(self, percent: int, parent=None):
         super().__init__(parent)
+        self.init_drag_support()
         self.setObjectName("characterSizeDialog")
         self.setWindowTitle("形象大小")
         self.setModal(True)
@@ -221,6 +223,7 @@ class CharacterSizeDialog(QDialog):
         layout.addLayout(buttons)
 
         self.slider.valueChanged.connect(self._on_value_changed)
+        self.center_on_screen()
 
     def percent(self) -> int:
         return self.slider.value()

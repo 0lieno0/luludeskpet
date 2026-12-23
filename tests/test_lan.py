@@ -11,6 +11,8 @@ from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+from PySide6.QtGui import QMouseEvent
 from PySide6.QtWidgets import QApplication, QPushButton
 
 from lulu_pet.lan_controller import LanController
@@ -369,36 +371,42 @@ class LanControllerTests(unittest.TestCase):
         lan_controller_module.LanConsentDialog.ask = staticmethod(fake_ask)
         return calls
 
-    def test_accepted_poke_bubbles_and_plays_sticker(self):
-        calls = self._ask_returning(True)
+    def test_poke_is_auto_accepted_and_bubbles_above_pet(self):
+        calls = self._ask_returning(False)
         self.fake.events.put(("incoming", IncomingRequest("req-11111111", _peer(), "poke", "")))
         self.lan._poll()
 
-        self.assertEqual(calls, [("小红", "poke", "")])
+        self.assertEqual(calls, [])
         self.assertEqual(self.fake.responded, [("req-11111111", True, "accepted")])
         self.assertIn("戳了戳你", self.window._bubble.label.text())
         self.assertTrue(self.window._sticker_active)
+        self.assertLess(self.window._bubble.y(), self.window.y())
 
-    def test_rejected_message_does_not_bubble(self):
-        self._ask_returning(False)
+    def test_message_is_auto_accepted_without_consent_dialog(self):
+        calls = self._ask_returning(False)
         self.fake.events.put(("incoming", IncomingRequest("req-22222222", _peer(), "message", "你好")))
         self.lan._poll()
 
-        self.assertEqual(self.fake.responded, [("req-22222222", False, "rejected")])
-        self.assertEqual(self.window._bubble.label.text(), "")
+        self.assertEqual(calls, [])
+        self.assertEqual(self.fake.responded, [("req-22222222", True, "accepted")])
+        self.assertIn("你好", self.window._bubble.label.text())
+        self.assertLess(self.window._bubble.y(), self.window.y())
 
-    def test_accepted_message_shows_text(self):
-        calls = self._ask_returning(True)
+    def test_message_with_text_shows_sender_and_content(self):
+        calls = self._ask_returning(False)
         self.fake.events.put(("incoming", IncomingRequest("req-33333333", _peer(), "message", "晚上好呀")))
         self.lan._poll()
 
-        self.assertEqual(calls, [("小红", "message", "晚上好呀")])
-        self.assertIn("晚上好呀", self.window._bubble.label.text())
+        self.assertEqual(calls, [])
+        self.assertEqual(self.window._bubble.label.text(), "「小红」对你说：晚上好呀")
 
-    def test_accepted_visit_spawns_guest_and_closes_cleanly(self):
-        self._ask_returning(True)
+    def test_visit_still_asks_consent_and_spawns_guest_only_when_accepted(self):
+        calls = self._ask_returning(True)
         self.fake.events.put(("incoming", IncomingRequest("req-44444444", _peer(), "visit", "")))
         self.lan._poll()
+
+        self.assertEqual(calls, [("小红", "visit", "")])
+        self.assertEqual(self.fake.responded, [("req-44444444", True, "accepted")])
 
         self.assertEqual(self.fake.responded, [("req-44444444", True, "accepted")])
         self.assertEqual(len(self.lan._guests), 1)
@@ -408,6 +416,25 @@ class LanControllerTests(unittest.TestCase):
         guest.close()
         self.app.processEvents()
         self.assertEqual(self.lan._guests, [])
+
+    def test_rejected_visit_does_not_spawn_guest(self):
+        calls = self._ask_returning(False)
+        self.fake.events.put(("incoming", IncomingRequest("req-44444445", _peer(), "visit", "")))
+        self.lan._poll()
+
+        self.assertEqual(calls, [("小红", "visit", "")])
+        self.assertEqual(self.fake.responded, [("req-44444445", False, "rejected")])
+        self.assertEqual(self.lan._guests, [])
+
+    def test_focus_mode_rejects_poke_without_bubble_or_dialog(self):
+        calls = self._ask_returning(True)
+        self.window._focus_active = True
+        self.fake.events.put(("incoming", IncomingRequest("req-55555556", _peer(), "poke", "")))
+        self.lan._poll()
+
+        self.assertEqual(calls, [])
+        self.assertEqual(self.fake.responded, [("req-55555556", False, "busy")])
+        self.assertEqual(self.window._bubble.label.text(), "")
 
     def test_focus_mode_rejects_without_prompt(self):
         calls = self._ask_returning(True)
@@ -551,6 +578,61 @@ class LanDialogAndGuestTests(unittest.TestCase):
         self.assertEqual(dialog.input.text(), "旧名字")
         buttons = {button.objectName(): button.text() for button in dialog.findChildren(QPushButton)}
         self.assertEqual(buttons.get("primaryButton"), "保存")
+
+    def _drag(self, dialog, delta=QPoint(36, 24)):
+        dialog.show()
+        self.app.processEvents()
+        start = dialog.pos()
+        local = QPoint(24, 16)
+        global_start = QPointF(dialog.mapToGlobal(local))
+        press = QMouseEvent(
+            QEvent.MouseButtonPress,
+            QPointF(local),
+            global_start,
+            Qt.LeftButton,
+            Qt.LeftButton,
+            Qt.NoModifier,
+        )
+        QApplication.sendEvent(dialog, press)
+        global_end = QPointF(global_start.x() + delta.x(), global_start.y() + delta.y())
+        move = QMouseEvent(
+            QEvent.MouseMove,
+            QPointF(local.x() + delta.x(), local.y() + delta.y()),
+            global_end,
+            Qt.NoButton,
+            Qt.LeftButton,
+            Qt.NoModifier,
+        )
+        QApplication.sendEvent(dialog, move)
+        release = QMouseEvent(
+            QEvent.MouseButtonRelease,
+            QPointF(local.x() + delta.x(), local.y() + delta.y()),
+            global_end,
+            Qt.LeftButton,
+            Qt.NoButton,
+            Qt.NoModifier,
+        )
+        QApplication.sendEvent(dialog, release)
+        self.app.processEvents()
+        return start, dialog.pos()
+
+    def test_name_dialog_starts_centered_on_screen_and_can_be_dragged(self):
+        dialog = LanNameDialog("小明")
+        screen = QApplication.primaryScreen().availableGeometry()
+        center = dialog.frameGeometry().center()
+        self.assertLessEqual(abs(center.x() - screen.center().x()), 12)
+        self.assertLessEqual(abs(center.y() - screen.center().y()), 12)
+
+        start, end = self._drag(dialog)
+        self.assertEqual(end - start, QPoint(36, 24))
+        dialog.close()
+
+    def test_consent_and_message_dialogs_can_be_dragged(self):
+        for dialog in (LanConsentDialog("小明", "visit"), LanMessageDialog("小明")):
+            with self.subTest(type=dialog.__class__.__name__):
+                start, end = self._drag(dialog, delta=QPoint(-20, 15))
+                self.assertEqual(end - start, QPoint(-20, 15))
+                dialog.close()
 
     def test_guest_window_emits_when_closed(self):
         guest = LanGuestWindow("小明", "640 (1).gif", duration_ms=10 ** 6)
