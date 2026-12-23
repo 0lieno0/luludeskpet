@@ -1,3 +1,3 @@
 """Lulu capybara desktop pet."""
 
-__version__ = "1.09"
+__version__ = "1.10"

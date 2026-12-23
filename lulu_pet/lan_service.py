@@ -21,6 +21,7 @@ from .lan_protocol import (
     build_request,
     build_response,
     clean_action,
+    clean_scale_percent,
     clean_text,
     decode_json_line,
     encode_line,
@@ -30,6 +31,7 @@ from .lan_protocol import (
     parse_response,
 )
 from .lan_store import LanIdentity
+from .models import DEFAULT_CHARACTER_SCALE_PERCENT
 
 
 @dataclass(frozen=True)
@@ -41,6 +43,7 @@ class LanPeer:
     character_file: str
     status: str
     last_seen: float
+    character_scale_percent: int = DEFAULT_CHARACTER_SCALE_PERCENT
 
 
 @dataclass(frozen=True)
@@ -102,6 +105,7 @@ class LanService:
         self.status_provider = status_provider
         self.status = "online"
         self.character_file = ""
+        self.character_scale_percent = DEFAULT_CHARACTER_SCALE_PERCENT
 
         self.events: queue.Queue[tuple[str, object]] = queue.Queue()
         self._peers: dict[str, LanPeer] = {}
@@ -189,6 +193,10 @@ class LanService:
         with self._lock:
             self.character_file = file_name or ""
 
+    def set_character_scale_percent(self, percent: int) -> None:
+        with self._lock:
+            self.character_scale_percent = clean_scale_percent(percent)
+
     def peers(self) -> list[LanPeer]:
         now = time.monotonic()
         with self._lock:
@@ -210,7 +218,15 @@ class LanService:
             status = self._current_status()
             tcp_port = self.tcp_port
             character_file = self.character_file
-        beacon = build_beacon(identity.peer_id, identity.display_name, character_file, tcp_port, status)
+            scale_percent = self.character_scale_percent
+        beacon = build_beacon(
+            identity.peer_id,
+            identity.display_name,
+            character_file,
+            tcp_port,
+            status,
+            scale_percent,
+        )
         return encode_line(beacon)
 
     # ------------------------------------------------------------------ discovery
@@ -277,6 +293,7 @@ class LanService:
                 character_file=info["character_file"],
                 status=info["status"],
                 last_seen=now,
+                character_scale_percent=info["scale_percent"],
             )
             self._peers[info["peer_id"]] = peer
             last_reply = self._last_unicast_reply.get(info["peer_id"], 0.0)
@@ -360,6 +377,7 @@ class LanService:
                 character_file=request["character_file"],
                 status=known.status if known else "online",
                 last_seen=now,
+                character_scale_percent=request["scale_percent"],
             )
             waiter = _PendingResponse()
             with self._lock:
@@ -403,6 +421,7 @@ class LanService:
         with self._lock:
             identity = self.identity
             character_file = self.character_file
+            scale_percent = self.character_scale_percent
         payload = build_request(
             request_id,
             identity.peer_id,
@@ -410,6 +429,7 @@ class LanService:
             action,
             clean_text(text),
             character_file,
+            scale_percent,
         )
         try:
             with socket.create_connection((peer.host, peer.tcp_port), timeout=3.0) as conn:

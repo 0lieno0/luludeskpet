@@ -6,6 +6,8 @@ import re
 import uuid
 from typing import Any
 
+from .models import DEFAULT_CHARACTER_SCALE_PERCENT, clamp_character_scale_percent
+
 
 LAN_MAGIC = "lulu-lan-pet"
 LAN_PROTOCOL_VERSION = 1
@@ -60,6 +62,19 @@ def clean_character_file(value: Any) -> str:
     if ".." in name or not name.lower().endswith(".gif"):
         return ""
     return name
+
+
+def clean_scale_percent(value: Any) -> int:
+    """形象大小百分比：非法值回退 100%，数值越界按 50%–500% 夹取。"""
+    if isinstance(value, bool):
+        return DEFAULT_CHARACTER_SCALE_PERCENT
+    if isinstance(value, float):
+        if not value.is_integer():
+            return DEFAULT_CHARACTER_SCALE_PERCENT
+        value = int(value)
+    elif not isinstance(value, (int, str)):
+        return DEFAULT_CHARACTER_SCALE_PERCENT
+    return clamp_character_scale_percent(value)
 
 
 def clean_text(value: Any) -> str:
@@ -125,6 +140,7 @@ def build_beacon(
     character_file: str,
     tcp_port: int,
     status: str = "online",
+    scale_percent: int = DEFAULT_CHARACTER_SCALE_PERCENT,
 ) -> dict[str, Any]:
     return {
         "magic": LAN_MAGIC,
@@ -133,6 +149,7 @@ def build_beacon(
         "peer_id": peer_id,
         "name": clean_name(name),
         "character_file": clean_character_file(character_file) or DEFAULT_CHARACTER_FILE,
+        "scale_percent": clean_scale_percent(scale_percent),
         "tcp_port": clean_port(tcp_port),
         "status": clean_status(status),
     }
@@ -155,6 +172,7 @@ def parse_beacon(data: bytes) -> dict[str, Any] | None:
         "peer_id": peer_id,
         "name": clean_name(payload.get("name")),
         "character_file": clean_character_file(payload.get("character_file")) or DEFAULT_CHARACTER_FILE,
+        "scale_percent": clean_scale_percent(payload.get("scale_percent")),
         "tcp_port": tcp_port,
         "status": clean_status(payload.get("status")),
     }
@@ -167,6 +185,7 @@ def build_request(
     action: str,
     text: str = "",
     character_file: str = "",
+    scale_percent: int = DEFAULT_CHARACTER_SCALE_PERCENT,
 ) -> dict[str, Any]:
     return {
         "magic": LAN_MAGIC,
@@ -176,6 +195,7 @@ def build_request(
         "peer_id": peer_id,
         "name": clean_name(name),
         "character_file": clean_character_file(character_file) or DEFAULT_CHARACTER_FILE,
+        "scale_percent": clean_scale_percent(scale_percent),
         "action": clean_action(action),
         "text": clean_text(text) if action == "message" else "",
     }
@@ -197,6 +217,7 @@ def parse_request(payload: Any) -> dict[str, Any] | None:
         "peer_id": peer_id,
         "name": clean_name(payload.get("name")),
         "character_file": clean_character_file(payload.get("character_file")) or DEFAULT_CHARACTER_FILE,
+        "scale_percent": clean_scale_percent(payload.get("scale_percent")),
         "action": action,
         "text": text,
     }
