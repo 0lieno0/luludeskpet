@@ -50,6 +50,7 @@ class LanController(QObject):
         self._busy = False
         self._guests: list[LanGuestWindow] = []
         self._last_character = ""
+        self._last_scale: int | None = None
 
         if self._owns_service:
             self._start_service()
@@ -106,17 +107,31 @@ class LanController(QObject):
         except (AttributeError, KeyError):
             return "qq_lulu_12.gif"
 
+    def _current_scale_percent(self) -> int:
+        try:
+            return int(self.pet_window.settings.character_scale_percent)
+        except (AttributeError, TypeError, ValueError):
+            return 100
+
     def _sync_service_character(self, force: bool = False) -> None:
         if self.service is None:
             return
         name = self._current_character()
-        if not force and name == self._last_character:
-            return
-        self._last_character = name
-        try:
-            self.service.set_character_file(name)
-        except Exception:  # noqa: BLE001
-            pass
+        if force or name != self._last_character:
+            self._last_character = name
+            try:
+                self.service.set_character_file(name)
+            except Exception:  # noqa: BLE001
+                pass
+        scale = self._current_scale_percent()
+        if force or scale != self._last_scale:
+            self._last_scale = scale
+            setter = getattr(self.service, "set_character_scale_percent", None)
+            if callable(setter):
+                try:
+                    setter(scale)
+                except Exception:  # noqa: BLE001
+                    pass
 
     # ------------------------------------------------------------------ polling
     def _poll(self) -> None:
@@ -190,7 +205,12 @@ class LanController(QObject):
     # ------------------------------------------------------------------ guest visit
     def _spawn_guest(self, peer: LanPeer) -> None:
         side = "left" if len(self._guests) % 2 == 0 else "right"
-        guest = LanGuestWindow(peer.name, peer.character_file, start_side=side)
+        guest = LanGuestWindow(
+            peer.name,
+            peer.character_file,
+            start_side=side,
+            scale_percent=peer.character_scale_percent,
+        )
         guest.visitFinished.connect(lambda g=guest: self._release_guest(g))
         self._guests.append(guest)
         guest.show()

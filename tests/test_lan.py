@@ -11,14 +11,21 @@ from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, Qt
 from PySide6.QtGui import QMouseEvent
 from PySide6.QtWidgets import QApplication, QPushButton
 
 from lulu_pet.lan_controller import LAN_BUBBLE_DURATION_MS, LanController
 import lulu_pet.lan_controller as lan_controller_module
 from lulu_pet.lan_dialogs import LanConsentDialog, LanMessageDialog, LanNameDialog
-from lulu_pet.lan_guest import GUEST_DEFAULT_HOLD_MS, LanGuestWindow, _resolve_guest_gif
+from lulu_pet.lan_guest import (
+    GUEST_DEFAULT_HOLD_MS,
+    GUEST_TAG_HEIGHT,
+    LanGuestWindow,
+    _resolve_guest_gif,
+    guest_tag_height,
+    guest_window_size,
+)
 from lulu_pet.lan_protocol import (
     DEFAULT_CHARACTER_FILE,
     LAN_MAGIC,
@@ -31,6 +38,7 @@ from lulu_pet.lan_protocol import (
     build_response,
     clean_character_file,
     clean_name,
+    clean_scale_percent,
     clean_text,
     decode_json_line,
     encode_line,
@@ -60,7 +68,7 @@ def wait_until(predicate, timeout: float = 5.0, interval: float = 0.03) -> bool:
 
 class LanProtocolTests(unittest.TestCase):
     def test_beacon_round_trip_and_validation(self):
-        raw = build_beacon("a" * 32, "  小明\n ", "640 (1).gif", 50001, "focus")
+        raw = build_beacon("a" * 32, "  小明\n ", "640 (1).gif", 50001, "focus", 180)
         data = encode_line(raw)
         parsed = parse_beacon(data)
         self.assertEqual(
@@ -69,6 +77,7 @@ class LanProtocolTests(unittest.TestCase):
                 "peer_id": "a" * 32,
                 "name": "小明",
                 "character_file": "640 (1).gif",
+                "scale_percent": 180,
                 "tcp_port": 50001,
                 "status": "focus",
             },
@@ -131,6 +140,39 @@ class LanProtocolTests(unittest.TestCase):
         self.assertEqual(bad["character_file"], DEFAULT_CHARACTER_FILE)
         missing = parse_request(build_request("req-" + "4" * 8, "b" * 32, "小红", "visit"))
         self.assertEqual(missing["character_file"], DEFAULT_CHARACTER_FILE)
+
+    def test_scale_percent_is_carried_and_sanitized(self):
+        visit = parse_request(
+            build_request(
+                "req-" + "5" * 8,
+                "b" * 32,
+                "小红",
+                "visit",
+                character_file="640 (1).gif",
+                scale_percent=175,
+            )
+        )
+        self.assertEqual(visit["scale_percent"], 175)
+
+        legacy = parse_request(build_request("req-" + "6" * 8, "b" * 32, "小红", "visit"))
+        self.assertEqual(legacy["scale_percent"], 100)
+
+        for raw, expected in (
+            (None, 100),
+            ("big", 100),
+            (True, 100),
+            (10, 50),
+            (999, 500),
+            (140.5, 100),
+            ("140", 140),
+        ):
+            with self.subTest(raw=raw):
+                self.assertEqual(clean_scale_percent(raw), expected)
+
+        beacon = parse_beacon(
+            encode_line(dict(build_beacon("a" * 32, "小明", "640 (1).gif", 50001), scale_percent=999))
+        )
+        self.assertEqual(beacon["scale_percent"], 500)
 
     def test_response_round_trip(self):
         request_id = "req-" + "1" * 8
@@ -234,6 +276,14 @@ class LanServiceLoopbackTests(unittest.TestCase):
         self.assertEqual(beta_peer.character_file, "640 (1).gif")
         self.assertEqual(beta_peer.tcp_port, alpha.tcp_port)
 
+    def test_beacon_advertises_current_scale_percent(self):
+        alpha, beta = self._start_pair()
+        alpha.set_character_scale_percent(160)
+        self.assertTrue(
+            wait_until(lambda: beta.peers() and beta.peers()[0].character_scale_percent == 160, timeout=4.0)
+        )
+        self.assertEqual(beta.peers()[0].character_scale_percent, 160)
+
     def test_poke_request_waits_for_consent_and_returns_accepted(self):
         alpha, beta = self._start_pair()
         peer_beta = alpha.peers()[0]
@@ -294,6 +344,7 @@ class LanServiceLoopbackTests(unittest.TestCase):
         peer_beta = alpha.peers()[0]
         alpha.beacon_targets = []
         alpha.set_character_file("lulu_transparent_01.gif")
+        alpha.set_character_scale_percent(180)
         result: list[tuple[bool, str]] = []
         thread = threading.Thread(
             target=lambda: result.append(alpha.send_request(peer_beta, "visit"))
@@ -303,6 +354,7 @@ class LanServiceLoopbackTests(unittest.TestCase):
         self.assertEqual(kind, "incoming")
         self.assertEqual(event.action, "visit")
         self.assertEqual(event.peer.character_file, "lulu_transparent_01.gif")
+        self.assertEqual(event.peer.character_scale_percent, 180)
         beta.respond(event.request_id, True)
         thread.join(timeout=3.0)
         self.assertEqual(result, [(True, "accepted")])
@@ -338,12 +390,16 @@ class FakeService:
         self.responded: list[tuple[str, bool, str]] = []
         self.sent: list[tuple[str, str, str]] = []
         self.character = ""
+        self.scale = 100
         self.identity = None
         self.announced = 0
         self.stopped = False
 
     def set_character_file(self, name: str) -> None:
         self.character = name
+
+    def set_character_scale_percent(self, percent: int) -> None:
+        self.scale = percent
 
     def set_identity(self, identity) -> None:
         self.identity = identity
@@ -365,8 +421,14 @@ class FakeService:
         self.stopped = True
 
 
-def _peer(peer_id: str = "b" * 32, name: str = "小红", status: str = "online", character: str = "640 (1).gif") -> LanPeer:
-    return LanPeer(peer_id, name, "127.0.0.1", 50001, character, status, time.monotonic())
+def _peer(
+    peer_id: str = "b" * 32,
+    name: str = "小红",
+    status: str = "online",
+    character: str = "640 (1).gif",
+    scale: int = 100,
+) -> LanPeer:
+    return LanPeer(peer_id, name, "127.0.0.1", 50001, character, status, time.monotonic(), scale)
 
 
 class LanControllerTests(unittest.TestCase):
@@ -457,6 +519,23 @@ class LanControllerTests(unittest.TestCase):
         self.app.processEvents()
         self.assertEqual(self.lan._guests, [])
 
+    def test_visit_spawns_guest_with_sender_scale(self):
+        calls = self._ask_returning(True)
+        self.fake.events.put(("incoming", IncomingRequest("req-44444446", _peer(scale=200), "visit", "")))
+        self.lan._poll()
+
+        self.assertEqual(calls, [("小红", "visit", "")])
+        self.assertEqual(len(self.lan._guests), 1)
+        guest = self.lan._guests[0]
+        bounds = QApplication.primaryScreen().availableGeometry()
+        self.assertEqual(guest.scale_percent, 200)
+        self.assertEqual((guest.width(), guest.height()), guest_window_size(200, bounds))
+        self.assertEqual(guest.width(), 368)
+        self.assertEqual(guest.height(), 302 + guest_tag_height(200))
+        guest.close()
+        self.app.processEvents()
+        self.assertEqual(self.lan._guests, [])
+
     def test_rejected_visit_does_not_spawn_guest(self):
         calls = self._ask_returning(False)
         self.fake.events.put(("incoming", IncomingRequest("req-44444445", _peer(), "visit", "")))
@@ -509,6 +588,15 @@ class LanControllerTests(unittest.TestCase):
         self.lan._poll()
         self.assertIn("已戳了戳", self.window._bubble.label.text())
 
+    def test_visit_syncs_current_scale_before_sending(self):
+        self.window.set_character_scale_percent(180, save=False)
+        peer = _peer()
+        self.lan.invite_visit(peer)
+        self.assertTrue(wait_until(lambda: self.fake.sent, timeout=2.0))
+        self.assertEqual(self.fake.sent[0], (peer.peer_id, "visit", ""))
+        self.assertEqual(self.fake.scale, 180)
+        self.assertEqual(self.fake.character, self.window._character_assets["body"].name)
+
     def test_send_message_uses_dialog_text(self):
         peer = _peer()
         original = lan_controller_module.LanMessageDialog.get_text
@@ -537,6 +625,7 @@ class LanControllerTests(unittest.TestCase):
         self.assertTrue(wait_until(lambda: self.fake.sent, timeout=2.0))
         self.assertEqual(self.fake.sent[0][1], "visit")
         self.assertEqual(self.fake.character, self.window._character_assets["body"].name)
+        self.assertEqual(self.fake.scale, self.window.settings.character_scale_percent)
 
     def test_empty_peer_list_shows_hint(self):
         menu = self.window.context_menu()
@@ -674,6 +763,42 @@ class LanDialogAndGuestTests(unittest.TestCase):
                 start, end = self._drag(dialog, delta=QPoint(-20, 15))
                 self.assertEqual(end - start, QPoint(-20, 15))
                 dialog.close()
+
+    def test_guest_window_size_follows_sender_scale(self):
+        self.assertEqual(guest_window_size(100), (184, 176))
+        self.assertEqual(guest_tag_height(100), GUEST_TAG_HEIGHT)
+        self.assertEqual(guest_window_size(50), (92, 94))
+        self.assertEqual(guest_window_size(500), (920, 805))
+
+        screen_bounds = QRect(0, 0, 1280, 720)
+        width, height = guest_window_size(500, screen_bounds)
+        self.assertEqual(width, 768)
+        self.assertEqual(height, 672)
+        self.assertLessEqual(width, screen_bounds.width())
+        self.assertLessEqual(height, screen_bounds.height())
+
+    def test_guest_window_uses_sender_scale_and_speed(self):
+        guest = LanGuestWindow("小明", "640 (1).gif", duration_ms=10 ** 6, scale_percent=200)
+        try:
+            bounds = QApplication.primaryScreen().availableGeometry()
+            self.assertEqual(guest.scale_percent, 200)
+            self.assertEqual((guest.width(), guest.height()), guest_window_size(200, bounds))
+            self.assertEqual(guest._speed, 4)
+            self.assertEqual(
+                guest._character_rect(),
+                QRect(0, guest_tag_height(200), guest.width(), guest.height() - guest_tag_height(200)),
+            )
+        finally:
+            guest.close()
+            self.app.processEvents()
+
+        clamped = LanGuestWindow("小明", "640 (1).gif", duration_ms=10 ** 6, scale_percent=999)
+        try:
+            self.assertEqual(clamped.scale_percent, 500)
+            self.assertEqual(clamped.width(), guest_window_size(500, clamped._bounds)[0])
+        finally:
+            clamped.close()
+            self.app.processEvents()
 
     def test_guest_window_emits_when_closed(self):
         guest = LanGuestWindow("小明", "640 (1).gif", duration_ms=10 ** 6)

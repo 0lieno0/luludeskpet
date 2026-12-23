@@ -8,15 +8,48 @@ from PySide6.QtGui import QColor, QFont, QMovie, QPainter, QPainterPath, QPen, Q
 from PySide6.QtWidgets import QApplication, QWidget
 
 from .lan_protocol import DEFAULT_CHARACTER_FILE, clean_character_file, clean_name
+from .models import DEFAULT_CHARACTER_SCALE_PERCENT, clamp_character_scale_percent, scaled_window_size
 from .paths import resource_path
 
 
-GUEST_WINDOW_SIZE = (184, 176)
+GUEST_CHARACTER_BASE_SIZE = (184, 151)
 GUEST_TAG_HEIGHT = 25
+GUEST_TAG_FONT_POINT_SIZE = 8
+GUEST_TAG_SCALE_MIN = 0.6
+GUEST_TAG_SCALE_MAX = 2.0
+GUEST_WINDOW_SIZE = (184, 176)
+GUEST_SCREEN_MARGIN = 24
 GUEST_VISIT_DURATION_MS = 18000
 GUEST_DEFAULT_HOLD_MS = 2000
 GUEST_TICK_MS = 40
 GUEST_SPEED = 2
+
+
+def _tag_scale(scale_percent: int) -> float:
+    percent = clamp_character_scale_percent(scale_percent)
+    return max(GUEST_TAG_SCALE_MIN, min(GUEST_TAG_SCALE_MAX, percent / 100))
+
+
+def guest_tag_height(scale_percent: int) -> int:
+    return max(18, round(GUEST_TAG_HEIGHT * _tag_scale(scale_percent)))
+
+
+def guest_window_size(scale_percent: int, bounds: QRect | None = None) -> tuple[int, int]:
+    """按发送方形象大小计算串门窗口，窗口过大时等比收缩到屏幕内。"""
+    char_width, char_height = scaled_window_size(
+        GUEST_CHARACTER_BASE_SIZE, clamp_character_scale_percent(scale_percent)
+    )
+    tag_height = guest_tag_height(scale_percent)
+    width = max(40, char_width)
+    height = max(tag_height + 40, char_height + tag_height)
+    if bounds is not None and not bounds.isEmpty():
+        max_width = max(40, bounds.width() - GUEST_SCREEN_MARGIN * 2)
+        max_height = max(tag_height + 40, bounds.height() - GUEST_SCREEN_MARGIN * 2)
+        if width > max_width or height > max_height:
+            shrink = min(max_width / width, max_height / height)
+            width = max(40, int(width * shrink))
+            height = max(tag_height + 40, int(height * shrink))
+    return width, height
 
 
 def _resolve_guest_gif(character_file: str) -> Path:
@@ -40,6 +73,7 @@ class LanGuestWindow(QWidget):
         duration_ms: int = GUEST_VISIT_DURATION_MS,
         default_hold_ms: int = GUEST_DEFAULT_HOLD_MS,
         start_side: str = "left",
+        scale_percent: int = DEFAULT_CHARACTER_SCALE_PERCENT,
     ):
         super().__init__(None)
         self.peer_name = clean_name(peer_name, "小伙伴")
@@ -55,7 +89,9 @@ class LanGuestWindow(QWidget):
         self.setAttribute(Qt.WA_NoSystemBackground)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.setAttribute(Qt.WA_TransparentForMouseEvents)
-        self.resize(*GUEST_WINDOW_SIZE)
+        self.scale_percent = clamp_character_scale_percent(scale_percent)
+        self._tag_scale = _tag_scale(self.scale_percent)
+        self._tag_height = guest_tag_height(self.scale_percent)
 
         self._movie: QMovie | None = None
         self._pixmap = QPixmap()
@@ -67,9 +103,12 @@ class LanGuestWindow(QWidget):
         bounds = screen.availableGeometry() if screen else QRect(0, 0, 1280, 720)
         self._bounds = bounds
         self._direction = 1 if start_side == "left" else -1
-        x = bounds.left() - self.width() if self._direction > 0 else bounds.right() + 1
-        y = bounds.bottom() - self.height() + 1
+        width, height = guest_window_size(self.scale_percent, bounds)
+        self.resize(width, height)
+        x = bounds.left() - width if self._direction > 0 else bounds.right() + 1
+        y = bounds.bottom() - height + 1
         self.move(x, y)
+        self._speed = max(1, round(GUEST_SPEED * self.scale_percent / 100))
 
         self._switch_timer = QTimer(self)
         self._switch_timer.setSingleShot(True)
@@ -126,7 +165,7 @@ class LanGuestWindow(QWidget):
             self.update()
 
     def _walk_step(self) -> None:
-        x = self.x() + GUEST_SPEED * self._direction
+        x = self.x() + self._speed * self._direction
         if x >= self._bounds.right() - self.width() + 1:
             x = self._bounds.right() - self.width() + 1
             self._direction = -1
@@ -156,7 +195,7 @@ class LanGuestWindow(QWidget):
         super().hideEvent(event)
 
     def _character_rect(self) -> QRect:
-        return QRect(0, GUEST_TAG_HEIGHT, self.width(), self.height() - GUEST_TAG_HEIGHT)
+        return QRect(0, self._tag_height, self.width(), self.height() - self._tag_height)
 
     def paintEvent(self, event):  # noqa: N802 - Qt override
         painter = QPainter(self)
@@ -193,15 +232,18 @@ class LanGuestWindow(QWidget):
 
     def _paint_tag(self, painter: QPainter) -> None:
         text = f"「{self.peer_name}」来串门啦"
-        font = QFont("Microsoft YaHei UI", 8, QFont.DemiBold)
+        font = QFont("Microsoft YaHei UI", max(7, round(GUEST_TAG_FONT_POINT_SIZE * self._tag_scale)), QFont.DemiBold)
         painter.setFont(font)
         metrics = painter.fontMetrics()
-        text = metrics.elidedText(text, Qt.ElideRight, self.width() - 24)
+        padding = max(8, round(10 * self._tag_scale))
+        max_text_width = max(20, self.width() - padding * 2)
+        text = metrics.elidedText(text, Qt.ElideRight, max_text_width)
         text_width = metrics.horizontalAdvance(text)
-        tag_width = min(self.width() - 6, text_width + 20)
-        tag_rect = QRect((self.width() - tag_width) // 2, 0, tag_width, GUEST_TAG_HEIGHT - 4)
+        tag_width = min(self.width() - 6, text_width + padding * 2)
+        tag_height = self._tag_height - 4
+        tag_rect = QRect((self.width() - tag_width) // 2, 0, tag_width, tag_height)
         path = QPainterPath()
-        path.addRoundedRect(tag_rect, 10, 10)
+        path.addRoundedRect(tag_rect, max(8, round(10 * self._tag_scale)), max(8, round(10 * self._tag_scale)))
         painter.fillPath(path, QColor(255, 244, 218, 240))
         painter.setPen(QPen(QColor(199, 134, 82, 220), 1))
         painter.drawPath(path)
