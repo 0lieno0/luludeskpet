@@ -120,7 +120,7 @@ class PetWindow(QWidget):
             for label, filename in EXTRA_CHARACTER_GIFS.items()
         }
         self._character_assets = {
-            "body": self._default_character_asset,
+            "body": self._resolve_character_asset(settings.character_file),
             "lifted": self._lifted_character_asset,
             "rest": self._rest_character_asset,
         }
@@ -156,8 +156,8 @@ class PetWindow(QWidget):
     def set_always_on_top(self, enabled: bool, *, save_settings: bool = True) -> None:
         self._always_on_top = enabled
         self.settings = replace(self.settings, always_on_top=enabled)
-        if save_settings and self.settings_store:
-            self.settings_store.save(self.settings)
+        if save_settings:
+            self._save_settings()
         visible = self.isVisible()
         self.setWindowFlags(self._window_flags())
         if visible:
@@ -264,8 +264,7 @@ class PetWindow(QWidget):
             return
         self.settings = replace(self.settings, contract_name=contract_name)
         self.controller.set_contract_name(contract_name)
-        if self.settings_store:
-            self.settings_store.save(self.settings)
+        self._save_settings()
         self._bubble.show_message("契约签订成功，噜噜以后会这样叫你。", self)
 
     def open_settings(self) -> None:
@@ -276,8 +275,7 @@ class PetWindow(QWidget):
         self.controller.speech_interval_seconds = self.settings.speech_interval_seconds
         self.motion.speed_scale = self.settings.motion_speed_percent / 100
         self.set_always_on_top(self.settings.always_on_top, save_settings=False)
-        if self.settings_store:
-            self.settings_store.save(self.settings)
+        self._save_settings()
 
     def motion_random_mode(self) -> MotionMode:
         return time_random_motion()
@@ -493,6 +491,7 @@ class PetWindow(QWidget):
             self._paint_placeholder(painter)
 
     def closeEvent(self, event):  # noqa: N802 - Qt override
+        self.save_state()
         self._bubble.hide()
         self._sticker.hide()
         self._clear_sticker()
@@ -633,12 +632,39 @@ class PetWindow(QWidget):
         if not pixmap.isNull():
             self._pixmap = pixmap
 
+    def _resolve_character_asset(self, file_name: str) -> Path:
+        gifs_dir = resource_path("assets", "lulu_transparent_gifs")
+        name = (file_name or "").strip()
+        if name and Path(name).name == name and name.lower().endswith(".gif"):
+            candidate = gifs_dir / name
+            if candidate.is_file():
+                return candidate
+        return self._default_character_asset
+
+    def _save_settings(self) -> None:
+        if not self.settings_store:
+            return
+        try:
+            self.settings_store.save(self.settings)
+        except OSError:
+            pass
+
+    def save_state(self) -> None:
+        """Persist the current body character and contract name to disk."""
+        self.settings = replace(
+            self.settings,
+            character_file=self._character_assets["body"].name,
+        )
+        self._save_settings()
+
     def _set_body_character(self, path: Path) -> None:
         self._character_assets["body"] = path
+        self.settings = replace(self.settings, character_file=path.name)
         self._resting = False
         self._clear_sticker()
         self._character_key = ""
         self._apply_character_for_mode(self.motion.mode)
+        self._save_settings()
         self.update()
 
     def _set_character_frame(self, movie: QMovie) -> None:

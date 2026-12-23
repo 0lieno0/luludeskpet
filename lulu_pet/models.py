@@ -13,6 +13,7 @@ class PetSettings:
     autostart: bool
     motion_speed_percent: int = 100
     contract_name: str = "shouting"
+    character_file: str = "qq_lulu_12.gif"
 
 
 @dataclass(frozen=True)

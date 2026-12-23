@@ -8,7 +8,7 @@ from .assets import AssetManager
 from .controller import PetController
 from .paths import resource_path
 from .pet_window import PetWindow
-from .settings import SettingsStore
+from .settings import SettingsStore, ensure_user_settings_path
 from .tray import TrayController
 
 
@@ -17,12 +17,13 @@ def main() -> int:
     app.setApplicationName("水豚噜噜")
     app.setQuitOnLastWindowClosed(False)
 
-    settings_store = SettingsStore(resource_path("config", "settings.json"))
+    settings_store = SettingsStore(ensure_user_settings_path())
     settings = settings_store.load()
     assets = AssetManager(resource_path("assets", "manifest.json"))
     controller = PetController(assets, settings.speech_interval_seconds, settings.contract_name)
     pet = PetWindow(controller, settings, settings_store)
     tray = TrayController(pet)
+    app.aboutToQuit.connect(pet.save_state)
 
     tray.show()
     pet.show()

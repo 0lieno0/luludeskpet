@@ -66,8 +66,10 @@ python run_lulu_pet.py
 - 通过噜噜右键菜单或系统托盘菜单选择 `签订契约`。
 - 在弹窗里输入最多 12 个字符的称呼，例如你的名字、昵称或代号。
 - 确认后，噜噜会把气泡台词里的 `shouting` 替换成你的称呼。
-- 称呼会保存到 `config/settings.json`，下次启动仍然生效。
+- 称呼会立即保存（退出时再兜底保存一次），下次启动仍然生效。
+- 打包运行时配置保存在 `%APPDATA%\LuluDesktopPet\settings.json`，替换/升级 `LuluDesktopPet` 文件夹不会丢失；首次启动会自动从旧版 `_internal/config/settings.json` 迁移。
 - 如果取消弹窗，或输入空白内容，原来的称呼不会改变。
+- 当前选中的形象（包括图库里的任意一张）也会一起保存，下次打开直接沿用，不用重新设置。
 
 ### 专注模式 🍊
 
@@ -144,7 +146,7 @@ assets/lulu_FocusMode/
 配置文件：
 
 - `assets/manifest.json` 可配置动作素材和台词。
-- `config/settings.json` 保存窗口大小、置顶、说话间隔、边缘限制、开机自启动、移动速度和契约称呼。
+- 设置文件保存窗口大小、置顶、说话间隔、边缘限制、开机自启动、移动速度、契约称呼和当前形象（`character_file`）。源码运行时位于 `config/settings.json`；打包版位于 `%APPDATA%\LuluDesktopPet\settings.json`（首次启动会迁移旧 `_internal/config/settings.json`），退出时以及更换形象/签订契约时写入。
 - `config/focus_records.json` 保存专注模式学习记录。
 - `config/*_records.json` 保存各小游戏最高纪录；这些文件由游戏运行时按需创建。
 
@@ -163,7 +165,7 @@ scripts/         素材处理和辅助脚本
 
 ## 版本管理
 
-- 主分支固定为 `lulu`，只接受验证通过后的合并；所有更新都从 `lulu` 切出功能分支开发。目前版本号记录在 `VERSION` 文件与 Git tag 中（初始版本 `v1.00`）。
+- 主分支固定为 `lulu`，只接受验证通过后的合并；所有更新都从 `lulu` 切出功能分支开发。目前版本号记录在 `VERSION` 文件与 Git tag 中（初始版本 `v1.00`，当前 `v1.03`）。
 - 工作流程：
   1. 从主分支切新分支：`git switch lulu && git switch -c feat/xxx`
   2. 开发并运行测试：`QT_QPA_PLATFORM=offscreen .venv/Scripts/python.exe -m unittest discover -s tests`
