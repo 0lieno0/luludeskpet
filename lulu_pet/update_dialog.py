@@ -497,7 +497,8 @@ class UpdateDialog(QDialog):
             self._set_error(f"无法创建更新文件：{exc}", "download")
             return
 
-        urls = mirror_urls(info.url) or [info.url]
+        # 清单已由受信任的主地址取得，安装包优先走镜像加速（内容仍会强制 SHA256 校验，直连兜底）
+        urls = mirror_urls(info.url, prefer_mirrors=True) or [info.url]
         self._download_urls = urls
         self._download_index = 0
         self._retry_action = "download"

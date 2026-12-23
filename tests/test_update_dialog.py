@@ -238,7 +238,7 @@ class UpdateDialogTests(unittest.TestCase):
                 bad_zip = "http://127.0.0.1:1/LuluDesktopPet-1.04.zip"
                 good_zip = f"{server.base_url}/LuluDesktopPet-1.04.zip"
 
-                def fake_mirror_urls(url):
+                def fake_mirror_urls(url, **kwargs):
                     if url.endswith("latest.json"):
                         return [url]
                     return [bad_zip, good_zip]

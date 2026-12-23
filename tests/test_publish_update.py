@@ -148,6 +148,13 @@ class PublishScriptTests(unittest.TestCase):
         urls = update_config.mirror_urls("https://github.com/me/repo/releases/download/v1.04/a.zip")
         self.assertEqual(urls[0], "https://github.com/me/repo/releases/download/v1.04/a.zip")
         self.assertEqual(len(urls), 1 + len(update_config.MIRROR_PREFIXES))
+        pref = update_config.mirror_urls("https://github.com/me/repo/releases/download/v1.04/a.zip", prefer_mirrors=True)
+        self.assertEqual(pref[-1], urls[0])
+        self.assertEqual(pref[:-1], urls[1:])
+        self.assertEqual(
+            update_config.mirror_urls("https://example.com/a.zip", prefer_mirrors=True),
+            ["https://example.com/a.zip"],
+        )
 
 
 if __name__ == "__main__":

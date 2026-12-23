@@ -13,18 +13,21 @@ MIRROR_PREFIXES = (
 )
 
 
-def mirror_urls(url: str) -> list[str]:
-    """返回某个 GitHub 地址的候选列表：原始地址在前，镜像在后。"""
+def mirror_urls(url: str, *, prefer_mirrors: bool = False) -> list[str]:
+    """返回某个 GitHub 地址的候选列表：默认原始地址在前；prefer_mirrors=True 时镜像在前。"""
     url = (url or "").strip()
     if not url:
         return []
     urls = [url]
+    mirrors: list[str] = []
     if url.startswith("https://github.com/") or url.startswith("http://github.com/"):
         for prefix in MIRROR_PREFIXES:
             candidate = prefix + url
-            if candidate not in urls:
-                urls.append(candidate)
-    return urls
+            if candidate not in urls and candidate not in mirrors:
+                mirrors.append(candidate)
+    if prefer_mirrors:
+        return mirrors + urls
+    return urls + mirrors
 
 
 def manifest_urls() -> list[str]:
