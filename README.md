@@ -121,7 +121,7 @@ python run_lulu_pet.py
 - `贪吃噜`：全屏贪吃蛇玩法。蛇头是噜噜，食物和身体是小桔子；方向键或 WASD 控制移动，吃到小桔子后增长，撞墙或撞到自己后结算。
 - `2048噜`：经典 4×4 2048 玩法。方向键或 WASD 滑动方块，相同数字合并加分；达到 2048 后可继续挑战更高分。
 - `Flappy Lulu`：像素鸟玩法。点击 `START` 后开始，空格或鼠标左键控制像素噜噜上跳，穿过绿色管道得分，碰撞后结算。
-- `合成大噜噜`：窗口 420×640 居中可拖动（拖标题栏移动），右上角 `×` 可随时关闭游戏；鼠标或 `←/→`、`A/D` 移动落点，左键或空格投放，同一位置 0.6 秒内不能连续投放。两只同级圆球相撞（贴在一起、相距约 1 像素内也算碰到）合成为高一档形象，落地和碰撞更有弹性，合成与撞击时带果冻般的挤压回弹，共 11 档，从迷你一路合到 Lv.11「摩托噜噜」500% 巨型噜噜（首次达成额外 +200 并撒花）。得分 = `10×(新等级−1)`，1.5 秒内连续合成触发连击，倍率最高 ×2.0。球顶越过顶部红色虚线、球体基本静止（投放或刚合成后 1.2 秒内不判定）连续满 1.5 秒即结算；球落回线下计时清零。结算展示本局分数、最高分、最高等级、最高连击与新纪录，记录保存在 `config/merge_lulu_records.json`。
+- `合成大噜噜`：窗口 420×640 居中可拖动（拖标题栏移动），右上角 `×` 可随时关闭游戏；鼠标或 `←/→`、`A/D` 移动落点，左键或空格投放，同一位置 0.6 秒内不能连续投放。两只同级圆球相撞（贴在一起、相距约 1 像素内也算碰到）合成为高一档形象，落地和碰撞更有弹性，合成与撞击时带果冻般的挤压回弹；只靠单颗球托着的球会顺着球面滑下去（不会悬空卡住），被两侧球夹住的凹槽里能停稳，共 11 档，从迷你一路合到 Lv.11「摩托噜噜」500% 巨型噜噜（首次达成额外 +200 并撒花）。得分 = `10×(新等级−1)`，1.5 秒内连续合成触发连击，倍率最高 ×2.0。球顶越过顶部红色虚线、球体基本静止（投放或刚合成后 1.2 秒内不判定）连续满 1.5 秒即结算；球落回线下计时清零。结算展示本局分数、最高分、最高等级、最高连击与新纪录，记录保存在 `config/merge_lulu_records.json`。
 
 ## 功能特性 ✨
 
@@ -209,18 +209,18 @@ scripts/         素材处理和辅助脚本
 
 ```bash
 GITHUB_TOKEN=你的token .venv/Scripts/python.exe scripts/publish_update.py \
-  --repo 0lieno0/luludeskpet --version 1.13 \
-  --zip D:/lulu/north-cell-release/LuluDesktopPet-v1.13.zip \
+  --repo 0lieno0/luludeskpet --version 1.14 \
+  --zip D:/lulu/north-cell-release/LuluDesktopPet-v1.14.zip \
   --notes "更新说明" --publish
 ```
 
-脚本会在 GitHub 创建/复用 `v1.13` Release，上传 `LuluDesktopPet-v1.13.zip` 和 `latest.json`；朋友端点击 `检查更新` 即可同步。只生成 `latest.json` 不上传时去掉 `--publish` 与 token 即可。
+脚本会在 GitHub 创建/复用 `v1.14` Release，上传 `LuluDesktopPet-v1.14.zip` 和 `latest.json`；朋友端点击 `检查更新` 即可同步。只生成 `latest.json` 不上传时去掉 `--publish` 与 token 即可。
 
-没有 token 时也可以在 GitHub 网页手动发布：进入仓库的 Releases → 新建 `v1.13` 标签的 Release（不要勾选 prerelease）→ 上传 `LuluDesktopPet-v1.13.zip` 和 `latest.json` 两个附件 → Publish release。`releases/latest` 会自动指向这个版本。
+没有 token 时也可以在 GitHub 网页手动发布：进入仓库的 Releases → 新建 `v1.14` 标签的 Release（不要勾选 prerelease）→ 上传 `LuluDesktopPet-v1.14.zip` 和 `latest.json` 两个附件 → Publish release。`releases/latest` 会自动指向这个版本。
 
 ## 版本管理
 
-- 主分支固定为 `lulu`，只接受验证通过后的合并；所有更新都从 `lulu` 切出功能分支开发。目前版本号记录在 `VERSION` 文件与 Git tag 中（初始版本 `v1.00`，当前 `v1.13`）。
+- 主分支固定为 `lulu`，只接受验证通过后的合并；所有更新都从 `lulu` 切出功能分支开发。目前版本号记录在 `VERSION` 文件与 Git tag 中（初始版本 `v1.00`，当前 `v1.14`）。
 - 工作流程：
   1. 从主分支切新分支：`git switch lulu && git switch -c feat/xxx`
   2. 开发并运行测试：`QT_QPA_PLATFORM=offscreen .venv/Scripts/python.exe -m unittest discover -s tests`
