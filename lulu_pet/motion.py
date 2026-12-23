@@ -92,6 +92,14 @@ class MotionEngine:
         self.ticks_left = 0
         self.velocity_y = 0.0
 
+    def resize(self, width: int, height: int) -> None:
+        """Apply a new window size while keeping the feet (bottom edge) anchored."""
+        old_height = self.height
+        self.width, self.height = int(width), int(height)
+        self.floor_y = self.bounds.bottom - self.height
+        self.x = self._clamp_x(self.x)
+        self.y = self._clamp_y(self.y + (old_height - self.height))
+
     def drag_to(self, x: int, y: int) -> MotionFrame:
         self.x = self._clamp_x(x)
         self.y = self._clamp_y(y)

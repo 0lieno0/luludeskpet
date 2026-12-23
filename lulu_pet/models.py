@@ -4,6 +4,27 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
+CHARACTER_SCALE_MIN_PERCENT = 50
+CHARACTER_SCALE_MAX_PERCENT = 200
+DEFAULT_CHARACTER_SCALE_PERCENT = 100
+
+
+def clamp_character_scale_percent(value: object) -> int:
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return DEFAULT_CHARACTER_SCALE_PERCENT
+    return max(CHARACTER_SCALE_MIN_PERCENT, min(CHARACTER_SCALE_MAX_PERCENT, number))
+
+
+def scaled_window_size(base_size: tuple[int, int], percent: int) -> tuple[int, int]:
+    percent = clamp_character_scale_percent(percent)
+    scale = percent / 100
+    width = max(40, round(base_size[0] * scale))
+    height = max(40, round(base_size[1] * scale))
+    return width, height
+
+
 @dataclass(frozen=True)
 class PetSettings:
     window_size: tuple[int, int]
@@ -14,6 +35,7 @@ class PetSettings:
     motion_speed_percent: int = 100
     contract_name: str = "shouting"
     character_file: str = "qq_lulu_12.gif"
+    character_scale_percent: int = DEFAULT_CHARACTER_SCALE_PERCENT
 
 
 @dataclass(frozen=True)
