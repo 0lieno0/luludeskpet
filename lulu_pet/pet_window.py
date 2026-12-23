@@ -9,7 +9,7 @@ from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QPoint, QRect, Qt, QTimer
-from PySide6.QtGui import QAction, QBitmap, QColor, QImage, QMovie, QPainter, QPen, QPixmap
+from PySide6.QtGui import QAction, QActionGroup, QBitmap, QColor, QImage, QMovie, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QApplication, QDialog, QMenu, QMessageBox, QWidget
 
 from . import __version__
@@ -26,12 +26,12 @@ from .games.lulu_2048 import Lulu2048Window
 from .games.whack_lulu import WhackLuluWindow
 from .interaction import DragIntentTracker
 from .menu_style import apply_lulu_menu_style
-from .models import PetSettings
+from .models import PetSettings, clamp_character_scale_percent, scaled_window_size
 from .motion import DesktopBounds, MotionEngine, MotionFrame, MotionMode
 from .native_window import remove_windows_frame_artifacts
 from .paths import project_root, resource_path, updates_dir
 from .settings import SettingsStore
-from .settings_dialog import SettingsDialog
+from .settings_dialog import CharacterSizeDialog, SettingsDialog
 from .sticker_popup import StickerPopup
 from .update_config import manifest_url
 from .update_dialog import UpdateDialog
@@ -64,6 +64,13 @@ FOCUS_MIN_STAGE_MINUTES = 12
 FOCUS_MAX_STAGE_MINUTES = 25
 FOCUS_STICKER_DURATION_MS = 2600
 LULU_2048_WINDOW_SIZE = (680, 620)
+CHARACTER_SIZE_PRESETS = (
+    ("迷你", 60),
+    ("小", 80),
+    ("标准", 100),
+    ("大", 125),
+    ("特大", 150),
+)
 
 
 class PetWindow(QWidget):
@@ -141,10 +148,11 @@ class PetWindow(QWidget):
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_NoSystemBackground)
         self.setWindowFlags(self._window_flags())
-        self.resize(*settings.window_size)
+        initial_size = scaled_window_size(settings.window_size, settings.character_scale_percent)
+        self.resize(*initial_size)
         self.motion = MotionEngine(
             self._desktop_bounds(),
-            settings.window_size,
+            initial_size,
             speed_scale=settings.motion_speed_percent / 100,
         )
         self.move(self.motion.x, self.motion.y)
@@ -273,6 +281,56 @@ class PetWindow(QWidget):
         self._save_settings()
         self._bubble.show_message("契约签订成功，噜噜以后会这样叫你。", self)
 
+    def set_character_scale_percent(self, percent: int, *, save: bool = True) -> None:
+        """Resize the pet (and its window) to the given scale percentage."""
+        percent = clamp_character_scale_percent(percent)
+        self.settings = replace(self.settings, character_scale_percent=percent)
+        width, height = scaled_window_size(self.settings.window_size, percent)
+        self.resize(width, height)
+        self.motion.resize(width, height)
+        rotation = self._motion_frame.rotation_degrees if self._motion_frame else 0
+        self._motion_frame = MotionFrame(
+            self.motion.mode,
+            int(self.motion.x),
+            int(self.motion.y),
+            self.motion.frame_index,
+            self.motion.facing,
+            rotation,
+        )
+        self.move(self._motion_frame.x, self._motion_frame.y)
+        self._apply_alpha_mask(self._sticker_pixmap if self._sticker_active else self._pixmap)
+        self.update()
+        if save:
+            self._save_settings()
+
+    def open_character_size_dialog(self) -> None:
+        original = self.settings.character_scale_percent
+        dialog = CharacterSizeDialog(original, self)
+        dialog.percentChanged.connect(lambda value: self.set_character_scale_percent(value, save=False))
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            self.set_character_scale_percent(original, save=False)
+            return
+        self.set_character_scale_percent(dialog.percent(), save=True)
+
+    def add_character_size_menu(self, menu: QMenu) -> QMenu:
+        size_menu = apply_lulu_menu_style(QMenu("形象大小", menu))
+        current = self.settings.character_scale_percent
+        group = QActionGroup(size_menu)
+        group.setExclusive(True)
+        for label, percent in CHARACTER_SIZE_PRESETS:
+            action = QAction(f"{label}（{percent}%）", size_menu)
+            action.setCheckable(True)
+            action.setChecked(percent == current)
+            action.triggered.connect(
+                lambda checked=False, value=percent: self.set_character_scale_percent(value)
+            )
+            group.addAction(action)
+            size_menu.addAction(action)
+        size_menu.addSeparator()
+        size_menu.addAction("自定义大小…", self.open_character_size_dialog)
+        menu.addMenu(size_menu)
+        return size_menu
+
     def open_settings(self) -> None:
         dialog = SettingsDialog(self.settings, self)
         if dialog.exec() != dialog.Accepted:
@@ -281,6 +339,7 @@ class PetWindow(QWidget):
         self.controller.speech_interval_seconds = self.settings.speech_interval_seconds
         self.motion.speed_scale = self.settings.motion_speed_percent / 100
         self.set_always_on_top(self.settings.always_on_top, save_settings=False)
+        self.set_character_scale_percent(self.settings.character_scale_percent, save=False)
         self._save_settings()
 
     def motion_random_mode(self) -> MotionMode:
@@ -300,6 +359,7 @@ class PetWindow(QWidget):
         menu.addAction("休息一下", self.trigger_rest)
         menu.addAction("签订契约", self.sign_contract)
         self.add_character_change_menu(menu)
+        self.add_character_size_menu(menu)
         menu.addSeparator()
 
         visible_action = QAction("隐藏" if self.isVisible() else "显示", menu)

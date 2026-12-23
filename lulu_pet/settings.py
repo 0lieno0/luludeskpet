@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from .models import PetSettings
+from .models import PetSettings, clamp_character_scale_percent
 from .paths import legacy_settings_path, user_settings_path
 
 
@@ -17,6 +17,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "motion_speed_percent": 100,
     "contract_name": "shouting",
     "character_file": "qq_lulu_12.gif",
+    "character_scale_percent": 100,
 }
 
 
@@ -51,6 +52,9 @@ class SettingsStore:
             ),
             contract_name=_contract_name(data.get("contract_name")),
             character_file=_character_file(data.get("character_file")),
+            character_scale_percent=clamp_character_scale_percent(
+                data.get("character_scale_percent", DEFAULT_SETTINGS["character_scale_percent"])
+            ),
         )
 
     def save(self, settings: PetSettings) -> None:
@@ -64,6 +68,7 @@ class SettingsStore:
             "motion_speed_percent": settings.motion_speed_percent,
             "contract_name": settings.contract_name,
             "character_file": settings.character_file,
+            "character_scale_percent": clamp_character_scale_percent(settings.character_scale_percent),
         }
         temp_path = self.path.with_name(self.path.name + ".tmp")
         temp_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")

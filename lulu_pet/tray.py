@@ -66,6 +66,7 @@ class TrayController:
         menu.addAction("休息一下", self.pet_window.trigger_rest)
         menu.addAction("签订契约", self.pet_window.sign_contract)
         self.pet_window.add_character_change_menu(menu)
+        self.pet_window.add_character_size_menu(menu)
         menu.addSeparator()
         menu.addAction("检查更新", self.pet_window.check_for_updates)
         menu.addAction("退出", QApplication.instance().quit)

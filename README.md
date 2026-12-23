@@ -60,6 +60,7 @@ python run_lulu_pet.py
 - 右键 `签订契约`：输入你希望噜噜称呼你的名字。之后气泡里原本的 `shouting` 会替换成这个称呼。
 - 右键 `检查更新`：从 GitHub Releases 检查新版本，一键下载、校验并自动替换重启。
 - 右键 `更换形象`：在多个噜噜形象之间切换。当前包含“游泳噜噜”、“睡衣噜噜”、“得瑟噜噜”、“小鸭噜噜”、“小象噜噜”、“野人噜噜”、“粉嘟嘟噜”和“霸王龙噜”。
+- 右键 `形象大小`：可选迷你（60%）、小（80%）、标准（100%）、大（125%）、特大（150%），或点“自定义大小…”拖动滑块在 50%–200% 之间连续调节，调节结果会保存。
 - 系统托盘图标：也可以打开显示/隐藏、专注模式、休息、签订契约、暂停移动、置顶、开机自启动、退出等操作。
 
 ### 签订契约 💌
@@ -115,6 +116,7 @@ python run_lulu_pet.py
 - 🕹️ 小游戏：打噜鼠、贪吃噜、2048噜、Flappy Lulu
 - 📌 右键菜单和系统托盘菜单，支持暂停移动、保持置顶和开机自启动
 - 👕 可切换游泳、睡衣、得瑟、小鸭、小象、野人、粉嘟嘟、霸王龙等多种形象
+- 📏 形象大小可调：右键“形象大小”选预设档位，或拖动滑块在 50%–200% 之间调节，重启后保留
 - 🍂 暖棕色噜噜风格菜单
 - 📦 PyInstaller 打包支持
 
@@ -158,7 +160,7 @@ assets/lulu_FocusMode/
 配置文件：
 
 - `assets/manifest.json` 可配置动作素材和台词。
-- 设置文件保存窗口大小、置顶、说话间隔、边缘限制、开机自启动、移动速度、契约称呼和当前形象（`character_file`）。源码运行时位于 `config/settings.json`；打包版位于 `%APPDATA%\LuluDesktopPet\settings.json`（首次启动会迁移旧 `_internal/config/settings.json`），退出时以及更换形象/签订契约时写入。
+- 设置文件保存窗口大小、置顶、说话间隔、边缘限制、开机自启动、移动速度、契约称呼、当前形象（`character_file`）和形象大小（`character_scale_percent`，50–200，默认 100）。源码运行时位于 `config/settings.json`；打包版位于 `%APPDATA%\LuluDesktopPet\settings.json`（首次启动会迁移旧 `_internal/config/settings.json`），退出时以及更换形象/调整大小/签订契约时写入。
 - 更新配置文件：`lulu_pet/update_config.py` 保存 GitHub Releases 的 `latest.json` 地址；`scripts/publish_update.py` 用于生成清单和上传 GitHub Releases；`lulu-updater.spec` 用于打包 `LuluUpdater.exe`。
 - `config/focus_records.json` 保存专注模式学习记录。
 - `config/*_records.json` 保存各小游戏最高纪录；这些文件由游戏运行时按需创建。
@@ -187,18 +189,18 @@ scripts/         素材处理和辅助脚本
 
 ```bash
 GITHUB_TOKEN=你的token .venv/Scripts/python.exe scripts/publish_update.py \
-  --repo 0lieno0/luludeskpet --version 1.04 \
-  --zip D:/lulu/north-cell-release/LuluDesktopPet-v1.04.zip \
+  --repo 0lieno0/luludeskpet --version 1.05 \
+  --zip D:/lulu/north-cell-release/LuluDesktopPet-v1.05.zip \
   --notes "更新说明" --publish
 ```
 
-脚本会在 GitHub 创建/复用 `v1.04` Release，上传 `LuluDesktopPet-v1.04.zip` 和 `latest.json`；朋友端点击 `检查更新` 即可同步。只生成 `latest.json` 不上传时去掉 `--publish` 与 token 即可。
+脚本会在 GitHub 创建/复用 `v1.05` Release，上传 `LuluDesktopPet-v1.05.zip` 和 `latest.json`；朋友端点击 `检查更新` 即可同步。只生成 `latest.json` 不上传时去掉 `--publish` 与 token 即可。
 
-没有 token 时也可以在 GitHub 网页手动发布：进入仓库的 Releases → 新建 `v1.04` 标签的 Release（不要勾选 prerelease）→ 上传 `LuluDesktopPet-v1.04.zip` 和 `latest.json` 两个附件 → Publish release。`releases/latest` 会自动指向这个版本。
+没有 token 时也可以在 GitHub 网页手动发布：进入仓库的 Releases → 新建 `v1.05` 标签的 Release（不要勾选 prerelease）→ 上传 `LuluDesktopPet-v1.05.zip` 和 `latest.json` 两个附件 → Publish release。`releases/latest` 会自动指向这个版本。
 
 ## 版本管理
 
-- 主分支固定为 `lulu`，只接受验证通过后的合并；所有更新都从 `lulu` 切出功能分支开发。目前版本号记录在 `VERSION` 文件与 Git tag 中（初始版本 `v1.00`，当前 `v1.04`）。
+- 主分支固定为 `lulu`，只接受验证通过后的合并；所有更新都从 `lulu` 切出功能分支开发。目前版本号记录在 `VERSION` 文件与 Git tag 中（初始版本 `v1.00`，当前 `v1.05`）。
 - 工作流程：
   1. 从主分支切新分支：`git switch lulu && git switch -c feat/xxx`
   2. 开发并运行测试：`QT_QPA_PLATFORM=offscreen .venv/Scripts/python.exe -m unittest discover -s tests`
