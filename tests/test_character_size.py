@@ -35,7 +35,7 @@ class CharacterSizeMathTests(unittest.TestCase):
 
     def test_scale_percent_is_clamped(self):
         self.assertEqual(scaled_window_size((184, 151), 10), scaled_window_size((184, 151), 50))
-        self.assertEqual(scaled_window_size((184, 151), 999), scaled_window_size((184, 151), 200))
+        self.assertEqual(scaled_window_size((184, 151), 999), scaled_window_size((184, 151), 500))
 
 
 class CharacterSizeSettingsTests(unittest.TestCase):
@@ -56,7 +56,7 @@ class CharacterSizeSettingsTests(unittest.TestCase):
             self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["character_scale_percent"], 140)
 
     def test_out_of_range_scale_is_clamped_or_defaulted(self):
-        for raw, expected in ((5, CHARACTER_SCALE_MIN_PERCENT), (500, CHARACTER_SCALE_MAX_PERCENT), ("abc", 100)):
+        for raw, expected in ((5, CHARACTER_SCALE_MIN_PERCENT), (999, CHARACTER_SCALE_MAX_PERCENT), ("abc", 100)):
             with self.subTest(raw=raw), tempfile.TemporaryDirectory() as tmp:
                 path = Path(tmp) / "settings.json"
                 path.write_text(json.dumps({"character_scale_percent": raw}), encoding="utf-8")
@@ -287,7 +287,7 @@ class CharacterSizeDialogTests(unittest.TestCase):
         self.assertEqual(seen[-1], 135)
 
     def test_out_of_range_initial_value_is_clamped(self):
-        self.assertEqual(CharacterSizeDialog(500).percent(), CHARACTER_SCALE_MAX_PERCENT)
+        self.assertEqual(CharacterSizeDialog(900).percent(), CHARACTER_SCALE_MAX_PERCENT)
         self.assertEqual(CharacterSizeDialog(1).percent(), CHARACTER_SCALE_MIN_PERCENT)
 
     def test_settings_dialog_keeps_character_and_scale_fields(self):

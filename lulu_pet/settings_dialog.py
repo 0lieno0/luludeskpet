@@ -38,8 +38,8 @@ class CharacterSizeDialog(QDialog):
         self.slider = QSlider(Qt.Horizontal, self)
         self.slider.setRange(CHARACTER_SCALE_MIN_PERCENT, CHARACTER_SCALE_MAX_PERCENT)
         self.slider.setSingleStep(5)
-        self.slider.setPageStep(10)
-        self.slider.setTickInterval(25)
+        self.slider.setPageStep(25)
+        self.slider.setTickInterval(50)
         self.slider.setTickPosition(QSlider.TicksBelow)
         self.slider.setValue(initial)
 
