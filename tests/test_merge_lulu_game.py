@@ -269,6 +269,33 @@ class MergePhysicsTests(unittest.TestCase):
         self.assertEqual(merged.pop_age, -1.0)
         self.assertEqual(world.flashes, [])
 
+    def test_merged_ball_touching_same_level_at_bottom_keeps_merging(self):
+        world = MergeWorld(seed=1)
+        radius4 = radius_for_level(4)
+        world.spawn_ball(120, world.height - radius4, 4, age=2.0)
+        settle(world, 0.5)
+        # 底部两只 Lv.3 合成 Lv.4 后紧挨着已有的 Lv.4，锁定结束后应继续合成 Lv.5。
+        world.spawn_ball(178, world.height - 40, 3, age=2.0)
+        world.spawn_ball(184, world.height - 40, 3, age=2.0)
+        settle(world, 1.0)
+        self.assertEqual(len(world.balls), 1)
+        self.assertEqual(world.balls[0].level, 5)
+
+    def test_touching_equal_level_balls_merge_within_contact_tolerance(self):
+        world = MergeWorld(seed=1)
+        radius = radius_for_level(2)
+        world.spawn_ball(100, 300, 2)
+        world.spawn_ball(100 + radius * 2 + 0.4, 300, 2)
+        world.step(1.0 / 60)
+        self.assertEqual(len(world.balls), 1)
+        self.assertEqual(world.balls[0].level, 3)
+
+        separated = MergeWorld(seed=1)
+        separated.spawn_ball(100, 300, 2)
+        separated.spawn_ball(100 + radius * 2 + 2.0, 300, 2)
+        separated.step(1.0 / 60)
+        self.assertEqual(len(separated.balls), 2)
+
 
 class MergeScoringTests(unittest.TestCase):
     def test_same_level_overlap_merges_and_scores(self):
@@ -634,6 +661,30 @@ class MergeLuluWindowTests(unittest.TestCase):
                 self.assertEqual(window.world.score, 0)
                 self.assertEqual(window.world.balls, [])
                 self.assertTrue(window._again_button.isHidden())
+            finally:
+                window.close()
+
+    def test_window_close_button_is_visible_and_closes_game(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            window = self.make_window(tmp)
+            finished: list[bool] = []
+            window.finished.connect(lambda: finished.append(True))
+            try:
+                self.restart_manual(window)
+                window.show()
+                self.app.processEvents()
+                button = window._window_close_button
+                self.assertFalse(button.isHidden())
+                self.assertEqual(button.toolTip(), "关闭游戏")
+                geometry = button.geometry()
+                self.assertLessEqual(geometry.right(), window.width())
+                self.assertGreaterEqual(geometry.left(), window.width() - 48)
+                self.assertLessEqual(geometry.top(), 16)
+                button.click()
+                self.app.processEvents()
+                self.assertFalse(window.isVisible())
+                self.assertFalse(window.results_visible)
+                self.assertEqual(finished, [True])
             finally:
                 window.close()
 

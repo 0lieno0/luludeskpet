@@ -89,6 +89,7 @@ DROP_JITTER_X = 1.0
 DROP_JITTER_VX = 8.0
 DROP_WEIGHTS = ((1, 0.4), (2, 0.3), (3, 0.2), (4, 0.1))
 
+MERGE_CONTACT_TOLERANCE = 1.0
 MERGE_LOCK_SECONDS = 0.08
 MERGE_POP_SECONDS = 0.12
 FLASH_SECONDS = 0.35
@@ -343,7 +344,7 @@ class MergeWorld:
             a = balls[i]
             if a.merge_lock > 0 or a.level >= TIER_COUNT:
                 continue
-            limit = (a.radius + a.radius) ** 2
+            limit = (a.radius + a.radius + MERGE_CONTACT_TOLERANCE) ** 2
             for j in range(i + 1, count):
                 if j in used:
                     continue
@@ -570,6 +571,22 @@ class MergeLuluWindow(QWidget):
         self._style_result_button(self._close_button, primary=False)
         self._set_result_buttons_visible(False)
 
+        self._window_close_button = QPushButton("\u00d7", self)
+        self._window_close_button.setObjectName("mergeWindowCloseButton")
+        self._window_close_button.setFixedSize(28, 28)
+        self._window_close_button.setCursor(Qt.PointingHandCursor)
+        self._window_close_button.setToolTip("关闭游戏")
+        self._window_close_button.setFocusPolicy(Qt.NoFocus)
+        self._window_close_button.setStyleSheet(
+            "QPushButton#mergeWindowCloseButton {"
+            " background: #FFF8E8; color: #7B4D32; border: 1px solid #C9A176;"
+            " border-radius: 13px; font-size: 17px; font-weight: 700; padding: 0 0 2px 0;"
+            "}"
+            "QPushButton#mergeWindowCloseButton:hover { background: #F5D39B; border-color: #B07A4F; }"
+            "QPushButton#mergeWindowCloseButton:pressed { background: #E8D2AE; }"
+        )
+        self._window_close_button.clicked.connect(self.close)
+
         self.world = MergeWorld(FIELD_WIDTH, FIELD_HEIGHT, seed=seed)
         self._sync_aim()
         if self._play_area:
@@ -577,6 +594,7 @@ class MergeLuluWindow(QWidget):
         else:
             self.resize(*MERGE_LULU_WINDOW_SIZE)
         self._sync_world_size()
+        self._position_window_controls()
 
         self._tick_timer = QTimer(self)
         self._tick_timer.setInterval(TICK_INTERVAL_MS)
@@ -649,6 +667,8 @@ class MergeLuluWindow(QWidget):
         self._sync_world_size()
         if hasattr(self, "_again_button"):
             self._position_result_buttons()
+        if hasattr(self, "_window_close_button"):
+            self._position_window_controls()
 
     def closeEvent(self, event):  # noqa: N802 - Qt override
         self._tick_timer.stop()
@@ -787,7 +807,7 @@ class MergeLuluWindow(QWidget):
         self._paint_next_preview(painter)
 
     def _paint_next_preview(self, painter: QPainter) -> None:
-        center = QRectF(self.width() - 58.0, 14.0, 44.0, 44.0)
+        center = QRectF(self.width() - 98.0, 14.0, 44.0, 44.0)
         painter.setPen(QPen(QColor("#B07A4F"), 1.4))
         painter.setBrush(QColor("#FFFBF2"))
         painter.drawEllipse(center)
@@ -803,7 +823,7 @@ class MergeLuluWindow(QWidget):
             painter.restore()
         painter.setPen(QColor("#8A6243"))
         painter.setFont(QFont("Microsoft YaHei UI", 9))
-        label_rect = QRectF(self.width() - 116.0, 22.0, 54.0, 28.0)
+        label_rect = QRectF(self.width() - 156.0, 22.0, 54.0, 28.0)
         painter.drawText(label_rect, Qt.AlignRight | Qt.AlignVCenter, "下一只")
 
     def _paint_field(self, painter: QPainter) -> None:
@@ -997,6 +1017,11 @@ class MergeLuluWindow(QWidget):
         panel = QRect(0, 0, 360, 310)
         panel.moveCenter(self.rect().center())
         return panel
+
+    def _position_window_controls(self) -> None:
+        button = self._window_close_button
+        button.move(self.width() - button.width() - 10, 8)
+        button.raise_()
 
     def _set_result_buttons_visible(self, visible: bool) -> None:
         self._again_button.setVisible(visible)
