@@ -162,6 +162,7 @@ class PetWindow(QWidget):
         self._tick_timer = QTimer(self)
         self._tick_timer.timeout.connect(self._on_tick)
         self._tick_timer.start(55)
+        self.lan_controller = None
 
         self._speech_timer = QTimer(self)
         self._speech_timer.timeout.connect(self._say_random_line)
@@ -303,6 +304,11 @@ class PetWindow(QWidget):
         if save:
             self._save_settings()
 
+    def add_lan_menu(self, menu: QMenu) -> QMenu | None:
+        if self.lan_controller is None:
+            return None
+        return self.lan_controller.add_menu(menu)
+
     def open_character_size_dialog(self) -> None:
         original = self.settings.character_scale_percent
         dialog = CharacterSizeDialog(original, self)
@@ -360,6 +366,7 @@ class PetWindow(QWidget):
         menu.addAction("签订契约", self.sign_contract)
         self.add_character_change_menu(menu)
         self.add_character_size_menu(menu)
+        self.add_lan_menu(menu)
         menu.addSeparator()
 
         visible_action = QAction("隐藏" if self.isVisible() else "显示", menu)

@@ -6,6 +6,7 @@ from PySide6.QtWidgets import QApplication
 
 from .assets import AssetManager
 from .controller import PetController
+from .lan_controller import LanController
 from .paths import resource_path
 from .pet_window import PetWindow
 from .settings import SettingsStore, ensure_user_settings_path
@@ -22,12 +23,15 @@ def main() -> int:
     assets = AssetManager(resource_path("assets", "manifest.json"))
     controller = PetController(assets, settings.speech_interval_seconds, settings.contract_name)
     pet = PetWindow(controller, settings, settings_store)
+    pet.lan_controller = LanController(pet)
     tray = TrayController(pet)
     app.aboutToQuit.connect(pet.save_state)
+    app.aboutToQuit.connect(pet.lan_controller.stop)
 
     tray.show()
     pet.show()
     exit_code = app.exec()
+    pet.lan_controller.stop()
     tray.hide()
     return exit_code
 

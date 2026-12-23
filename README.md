@@ -61,6 +61,7 @@ python run_lulu_pet.py
 - 右键 `检查更新`：从 GitHub Releases 检查新版本，一键下载、校验并自动替换重启。
 - 右键 `更换形象`：在多个噜噜形象之间切换。当前包含“游泳噜噜”、“睡衣噜噜”、“得瑟噜噜”、“小鸭噜噜”、“小象噜噜”、“野人噜噜”、“粉嘟嘟噜”和“霸王龙噜”。
 - 右键 `形象大小`：可选迷你（60%）、小（80%）、标准（100%）、大（125%）、特大（150%），或点“自定义大小…”拖动滑块在 50%–500% 之间连续调节，调节结果会保存。
+- 右键 `局域网小伙伴`：同一 Wi-Fi 下自动发现也在用噜噜的朋友；可以「戳一戳」「发消息…」「请来串门」。对方会弹出同意/拒绝窗口，同意后才会生效；专注模式下自动回绝并提示对方“正在专注”。
 - 系统托盘图标：也可以打开显示/隐藏、专注模式、休息、签订契约、暂停移动、置顶、开机自启动、退出等操作。
 
 ### 签订契约 💌
@@ -72,6 +73,21 @@ python run_lulu_pet.py
 - 打包运行时配置保存在 `%APPDATA%\LuluDesktopPet\settings.json`，替换/升级 `LuluDesktopPet` 文件夹不会丢失；首次启动会自动从旧版 `_internal/config/settings.json` 迁移。
 - 如果取消弹窗，或输入空白内容，原来的称呼不会改变。
 - 当前选中的形象（包括图库里的任意一张）也会一起保存，下次打开直接沿用，不用重新设置。
+
+### 局域网互动 📡
+
+两台电脑连在**同一个 Wi-Fi / 局域网**、都打开了噜噜，就能互相串门互动，不需要服务器、账号或房间暗号：
+
+- 右键菜单（托盘菜单也有）→ `局域网小伙伴`：自动列出附近的小伙伴，显示昵称和状态（在线 / 专注中 / 休息中）。没看到时点 `刷新小伙伴`。
+- 对某个小伙伴可以执行：
+  - `戳一戳`：对方桌宠冒气泡并播放表情，同时你的桌宠也会收到对方的回应。
+  - `发消息…`：输入最多 60 字的一句话，对方同意后在气泡里看到 `「你的昵称」对你说：…`。
+  - `请来串门`：对方同意后，你的噜噜会去他的桌面上散步约 18 秒再离开（用你的当前形象，不会抢他桌宠的控制权）。
+- **每次收到请求都会先弹窗**，对方点 `接受` 才会生效，点 `拒绝` / `×` 就什么都不会发生；只接收文本和固定动作，不接收文件或链接；每个小伙伴 30 秒内最多打扰 4 次。
+- 专注模式期间自动拒绝所有请求，并告诉对方“正在专注，晚一点再找 TA”。
+- 首次使用 Windows 会弹防火墙提示，请勾选 **专用网络** 并允许，否则同一 Wi-Fi 下的朋友发现不到你；如果路由器开启了“AP 隔离/访客网络隔离”，也会互相看不到。
+- `我的昵称：…` 可以改自己在小伙伴列表里显示的名字（重复安装/升级不会改变身份）。
+- 所有通信只在本机局域网内（UDP 广播发现 + TCP 直连收发），不经过外网；消息只在气泡里显示，不写入聊天记录。身份和昵称保存在 `lan.json`（源码运行时在 `config/`，打包版在 `%APPDATA%\LuluDesktopPet\`）。
 
 ### 检查更新 🔄
 
@@ -117,6 +133,7 @@ python run_lulu_pet.py
 - 📌 右键菜单和系统托盘菜单，支持暂停移动、保持置顶和开机自启动
 - 👕 可切换游泳、睡衣、得瑟、小鸭、小象、野人、粉嘟嘟、霸王龙等多种形象
 - 📏 形象大小可调：右键“形象大小”选预设档位，或拖动滑块在 50%–500% 之间调节，重启后保留
+- 📡 局域网互动：同一 Wi-Fi 自动发现小伙伴，经对方同意后戳一戳、发消息，或请对方噜噜来桌面串门
 - 🍂 暖棕色噜噜风格菜单
 - 📦 PyInstaller 打包支持
 
@@ -160,7 +177,7 @@ assets/lulu_FocusMode/
 配置文件：
 
 - `assets/manifest.json` 可配置动作素材和台词。
-- 设置文件保存窗口大小、置顶、说话间隔、边缘限制、开机自启动、移动速度、契约称呼、当前形象（`character_file`）和形象大小（`character_scale_percent`，50–500，默认 100）。源码运行时位于 `config/settings.json`；打包版位于 `%APPDATA%\LuluDesktopPet\settings.json`（首次启动会迁移旧 `_internal/config/settings.json`），退出时以及更换形象/调整大小/签订契约时写入。
+- 设置文件保存窗口大小、置顶、说话间隔、边缘限制、开机自启动、移动速度、契约称呼、当前形象（`character_file`）和形象大小（`character_scale_percent`，50–500，默认 100）。源码运行时位于 `config/settings.json`；打包版位于 `%APPDATA%\LuluDesktopPet\settings.json`（首次启动会迁移旧 `_internal/config/settings.json`），退出时以及更换形象/调整大小/签订契约时写入。局域网身份与昵称保存在同目录的 `lan.json`（`peer_id` + `display_name`）。
 - 更新配置文件：`lulu_pet/update_config.py` 保存 GitHub Releases 的 `latest.json` 地址；`scripts/publish_update.py` 用于生成清单和上传 GitHub Releases；`lulu-updater.spec` 用于打包 `LuluUpdater.exe`。
 - `config/focus_records.json` 保存专注模式学习记录。
 - `config/*_records.json` 保存各小游戏最高纪录；这些文件由游戏运行时按需创建。
@@ -189,18 +206,18 @@ scripts/         素材处理和辅助脚本
 
 ```bash
 GITHUB_TOKEN=你的token .venv/Scripts/python.exe scripts/publish_update.py \
-  --repo 0lieno0/luludeskpet --version 1.05 \
-  --zip D:/lulu/north-cell-release/LuluDesktopPet-v1.05.zip \
+  --repo 0lieno0/luludeskpet --version 1.06 \
+  --zip D:/lulu/north-cell-release/LuluDesktopPet-v1.06.zip \
   --notes "更新说明" --publish
 ```
 
-脚本会在 GitHub 创建/复用 `v1.05` Release，上传 `LuluDesktopPet-v1.05.zip` 和 `latest.json`；朋友端点击 `检查更新` 即可同步。只生成 `latest.json` 不上传时去掉 `--publish` 与 token 即可。
+脚本会在 GitHub 创建/复用 `v1.06` Release，上传 `LuluDesktopPet-v1.06.zip` 和 `latest.json`；朋友端点击 `检查更新` 即可同步。只生成 `latest.json` 不上传时去掉 `--publish` 与 token 即可。
 
-没有 token 时也可以在 GitHub 网页手动发布：进入仓库的 Releases → 新建 `v1.05` 标签的 Release（不要勾选 prerelease）→ 上传 `LuluDesktopPet-v1.05.zip` 和 `latest.json` 两个附件 → Publish release。`releases/latest` 会自动指向这个版本。
+没有 token 时也可以在 GitHub 网页手动发布：进入仓库的 Releases → 新建 `v1.06` 标签的 Release（不要勾选 prerelease）→ 上传 `LuluDesktopPet-v1.06.zip` 和 `latest.json` 两个附件 → Publish release。`releases/latest` 会自动指向这个版本。
 
 ## 版本管理
 
-- 主分支固定为 `lulu`，只接受验证通过后的合并；所有更新都从 `lulu` 切出功能分支开发。目前版本号记录在 `VERSION` 文件与 Git tag 中（初始版本 `v1.00`，当前 `v1.05`）。
+- 主分支固定为 `lulu`，只接受验证通过后的合并；所有更新都从 `lulu` 切出功能分支开发。目前版本号记录在 `VERSION` 文件与 Git tag 中（初始版本 `v1.00`，当前 `v1.06`）。
 - 工作流程：
   1. 从主分支切新分支：`git switch lulu && git switch -c feat/xxx`
   2. 开发并运行测试：`QT_QPA_PLATFORM=offscreen .venv/Scripts/python.exe -m unittest discover -s tests`
