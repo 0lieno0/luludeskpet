@@ -56,7 +56,7 @@ python run_lulu_pet.py
 - 双击：播放一个噜噜动图表情包。
 - 右键：打开菜单，可以进入专注模式、玩小游戏、休息、签订契约、隐藏/显示、暂停移动、保持置顶、退出。
 - 右键 `专注模式`：开始专注或查看学习记录。
-- 右键 `小游戏`：打开“打噜鼠”、“贪吃噜”、“2048噜”或“Flappy Lulu”。
+- 右键 `小游戏`：打开“打噜鼠”、“贪吃噜”、“2048噜”、“Flappy Lulu”或“合成大噜噜”。
 - 右键 `签订契约`：输入你希望噜噜称呼你的名字。之后气泡里原本的 `shouting` 会替换成这个称呼。
 - 右键 `检查更新`：从 GitHub Releases 检查新版本，一键下载、校验并自动替换重启。
 - 右键 `更换形象`：在多个噜噜形象之间切换。当前包含“游泳噜噜”、“睡衣噜噜”、“得瑟噜噜”、“小鸭噜噜”、“小象噜噜”、“野人噜噜”、“粉嘟嘟噜”和“霸王龙噜”。
@@ -121,6 +121,7 @@ python run_lulu_pet.py
 - `贪吃噜`：全屏贪吃蛇玩法。蛇头是噜噜，食物和身体是小桔子；方向键或 WASD 控制移动，吃到小桔子后增长，撞墙或撞到自己后结算。
 - `2048噜`：经典 4×4 2048 玩法。方向键或 WASD 滑动方块，相同数字合并加分；达到 2048 后可继续挑战更高分。
 - `Flappy Lulu`：像素鸟玩法。点击 `START` 后开始，空格或鼠标左键控制像素噜噜上跳，穿过绿色管道得分，碰撞后结算。
+- `合成大噜噜`：窗口 420×640 居中可拖动（拖标题栏移动）；鼠标或 `←/→`、`A/D` 移动落点，左键或空格投放，同一位置 0.6 秒内不能连续投放。两只同级圆球相撞合成为高一档形象，共 11 档，从迷你一路合到 Lv.11「摩托噜噜」500% 巨型噜噜（首次达成额外 +200 并撒花）。得分 = `10×(新等级−1)`，1.5 秒内连续合成触发连击，倍率最高 ×2.0。球顶越过顶部红色虚线、球体基本静止（投放或刚合成后 1.2 秒内不判定）连续满 1.5 秒即结算；球落回线下计时清零。结算展示本局分数、最高分、最高等级、最高连击与新纪录，记录保存在 `config/merge_lulu_records.json`。
 
 ## 功能特性 ✨
 
@@ -131,7 +132,7 @@ python run_lulu_pet.py
 - 🍊 专注模式：右下角陪伴、随机间隔专属动画、小橘子正计时、学习记录、结束感谢气泡
 - 💬 气泡台词：支持用 `shouting` 占位符生成专属称呼
 - 💌 签订契约：用户可以在菜单里自定义噜噜对自己的称呼
-- 🕹️ 小游戏：打噜鼠、贪吃噜、2048噜、Flappy Lulu
+- 🕹️ 小游戏：打噜鼠、贪吃噜、2048噜、Flappy Lulu、合成大噜噜
 - 📌 右键菜单和系统托盘菜单，支持暂停移动、保持置顶和开机自启动
 - 👕 可切换游泳、睡衣、得瑟、小鸭、小象、野人、粉嘟嘟、霸王龙等多种形象
 - 📏 形象大小可调：右键“形象大小”选预设档位，或拖动滑块在 50%–500% 之间调节，重启后保留
@@ -208,18 +209,18 @@ scripts/         素材处理和辅助脚本
 
 ```bash
 GITHUB_TOKEN=你的token .venv/Scripts/python.exe scripts/publish_update.py \
-  --repo 0lieno0/luludeskpet --version 1.10 \
-  --zip D:/lulu/north-cell-release/LuluDesktopPet-v1.10.zip \
+  --repo 0lieno0/luludeskpet --version 1.11 \
+  --zip D:/lulu/north-cell-release/LuluDesktopPet-v1.11.zip \
   --notes "更新说明" --publish
 ```
 
-脚本会在 GitHub 创建/复用 `v1.10` Release，上传 `LuluDesktopPet-v1.10.zip` 和 `latest.json`；朋友端点击 `检查更新` 即可同步。只生成 `latest.json` 不上传时去掉 `--publish` 与 token 即可。
+脚本会在 GitHub 创建/复用 `v1.11` Release，上传 `LuluDesktopPet-v1.11.zip` 和 `latest.json`；朋友端点击 `检查更新` 即可同步。只生成 `latest.json` 不上传时去掉 `--publish` 与 token 即可。
 
-没有 token 时也可以在 GitHub 网页手动发布：进入仓库的 Releases → 新建 `v1.10` 标签的 Release（不要勾选 prerelease）→ 上传 `LuluDesktopPet-v1.10.zip` 和 `latest.json` 两个附件 → Publish release。`releases/latest` 会自动指向这个版本。
+没有 token 时也可以在 GitHub 网页手动发布：进入仓库的 Releases → 新建 `v1.11` 标签的 Release（不要勾选 prerelease）→ 上传 `LuluDesktopPet-v1.11.zip` 和 `latest.json` 两个附件 → Publish release。`releases/latest` 会自动指向这个版本。
 
 ## 版本管理
 
-- 主分支固定为 `lulu`，只接受验证通过后的合并；所有更新都从 `lulu` 切出功能分支开发。目前版本号记录在 `VERSION` 文件与 Git tag 中（初始版本 `v1.00`，当前 `v1.10`）。
+- 主分支固定为 `lulu`，只接受验证通过后的合并；所有更新都从 `lulu` 切出功能分支开发。目前版本号记录在 `VERSION` 文件与 Git tag 中（初始版本 `v1.00`，当前 `v1.11`）。
 - 工作流程：
   1. 从主分支切新分支：`git switch lulu && git switch -c feat/xxx`
   2. 开发并运行测试：`QT_QPA_PLATFORM=offscreen .venv/Scripts/python.exe -m unittest discover -s tests`
