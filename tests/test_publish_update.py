@@ -6,6 +6,7 @@ import json
 import os
 import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest import mock
 
@@ -97,6 +98,36 @@ class PublishScriptTests(unittest.TestCase):
                 )
             self.assertEqual(code, 2)
             self.assertIn("GITHUB_TOKEN", err.getvalue())
+
+    def test_ensure_release_creates_release_when_tag_has_no_release_yet(self):
+        created = {"id": 42, "assets": []}
+        with mock.patch.object(
+            publish_update,
+            "_api_request",
+            side_effect=[(404, None), (201, created)],
+        ) as api:
+            release = publish_update._ensure_release("me/lulu", "1.04", "tok", "说明")
+        self.assertEqual(release, created)
+        self.assertEqual(api.call_count, 2)
+        first, second = api.call_args_list
+        self.assertEqual(first.args[0], "GET")
+        self.assertIn("/releases/tags/v1.04", first.args[1])
+        self.assertTrue(first.kwargs.get("allow_not_found"))
+        self.assertEqual(second.args[0], "POST")
+        self.assertIn("/releases", second.args[1])
+        payload = json.loads(second.kwargs["data"].decode("utf-8"))
+        self.assertEqual(payload["tag_name"], "v1.04")
+
+    def test_api_request_returns_404_only_when_allowed(self):
+        error = urllib.error.HTTPError(
+            "https://api.github.com/x", 404, "Not Found", {}, io.BytesIO(b'{"message":"Not Found"}')
+        )
+        with mock.patch.object(publish_update.urllib.request, "urlopen", side_effect=error):
+            self.assertEqual(publish_update._api_request("GET", "https://api.github.com/x", "t", allow_not_found=True), (404, None))
+        with mock.patch.object(publish_update.urllib.request, "urlopen", side_effect=error):
+            with self.assertRaises(RuntimeError) as ctx:
+                publish_update._api_request("GET", "https://api.github.com/x", "t")
+            self.assertIn("HTTP 404", str(ctx.exception))
 
     def test_update_config_reads_manifest_url_from_env(self):
         with mock.patch.dict(os.environ, {"LULU_UPDATE_MANIFEST_URL": "http://127.0.0.1:8000/latest.json"}):
