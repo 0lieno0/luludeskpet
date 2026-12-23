@@ -78,7 +78,8 @@ python run_lulu_pet.py
 - 有新版本时显示版本号、更新说明和安装包大小；点 `立即更新` 后会下载更新包、校验 SHA256、解压并自动重启完成替换。
 - 更新过程由独立的小工具 `LuluUpdater.exe` 执行：等待旧进程退出，备份旧目录，替换失败会自动回滚；下载中断/取消不会留下半截文件。
 - 更新不会清除 `%APPDATA%\LuluDesktopPet\settings.json`，当前形象和契约名会保留。
-- 更新源配置在 `lulu_pet/update_config.py` 的 `DEFAULT_MANIFEST_URL`（也可以用环境变量 `LULU_UPDATE_MANIFEST_URL` 临时覆盖，方便本地演练）。
+- 更新源为 `https://github.com/0lieno0/luludeskpet/releases/latest/download/latest.json`（写在 `lulu_pet/update_config.py`；可用环境变量 `LULU_UPDATE_MANIFEST_URL` 临时覆盖）。
+- 检查更新和下载都内置了镜像回退：GitHub 直连失败时会自动依次尝试 `gh-proxy.com`、`ghfast.top`；下载下来的更新包仍必须通过 `latest.json` 里的 SHA256 校验，校验不过会继续换线路。
 - 从旧版升级到带自动更新的第一版时，需要先把包含 `LuluUpdater.exe` 的新版 zip 手动发给朋友一次；之后在 GitHub Releases 发布新版本即可被“检查更新”发现。
 - 下载缓存位于 `%LOCALAPPDATA%\LuluDesktopPet\updates`，成功替换后自动清理；日志写入 `update.log`。
 
@@ -181,17 +182,19 @@ scripts/         素材处理和辅助脚本
 2. 打包主程序：`.venv/Scripts/python.exe -m PyInstaller lulu-pet.spec --noconfirm --distpath dist_v版本 --workpath build_v版本`。
 3. 打包更新助手：`.venv/Scripts/python.exe -m PyInstaller lulu-updater.spec --noconfirm --distpath dist_updater --workpath build_updater`，把 `dist_updater/LuluUpdater.exe` 放到 `LuluDesktopPet/LuluUpdater.exe`。
 4. 压缩整个 `LuluDesktopPet/` 目录为 zip（顶层必须是 `LuluDesktopPet/`，里面包含 `LuluDesktopPet.exe`、`LuluUpdater.exe` 和 `_internal/`）。
-5. 在 GitHub 建公开仓库，把 `lulu_pet/update_config.py` 的 `DEFAULT_MANIFEST_URL` 改为 `https://github.com/OWNER/REPO/releases/latest/download/latest.json` 并重新打一次包。
+5. 更新源已配置为 `https://github.com/0lieno0/luludeskpet/releases/latest/download/latest.json`，对应公开仓库 `0lieno0/luludeskpet`。
 6. 发布新版本（需要 `GITHUB_TOKEN`，对目标仓库有 contents: write 权限）：
 
 ```bash
 GITHUB_TOKEN=你的token .venv/Scripts/python.exe scripts/publish_update.py \
-  --repo OWNER/REPO --version 1.04 \
+  --repo 0lieno0/luludeskpet --version 1.04 \
   --zip D:/lulu/north-cell-release/LuluDesktopPet-v1.04.zip \
   --notes "更新说明" --publish
 ```
 
 脚本会在 GitHub 创建/复用 `v1.04` Release，上传 `LuluDesktopPet-v1.04.zip` 和 `latest.json`；朋友端点击 `检查更新` 即可同步。只生成 `latest.json` 不上传时去掉 `--publish` 与 token 即可。
+
+没有 token 时也可以在 GitHub 网页手动发布：进入仓库的 Releases → 新建 `v1.04` 标签的 Release（不要勾选 prerelease）→ 上传 `LuluDesktopPet-v1.04.zip` 和 `latest.json` 两个附件 → Publish release。`releases/latest` 会自动指向这个版本。
 
 ## 版本管理
 

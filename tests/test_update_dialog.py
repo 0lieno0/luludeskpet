@@ -15,6 +15,7 @@ from lulu_pet.controller import PetController
 from lulu_pet.pet_window import PetWindow
 import lulu_pet.pet_window as pet_window_module
 from lulu_pet.update_dialog import UpdateDialog
+import lulu_pet.update_dialog as update_dialog_module
 from tests.test_menus import default_settings
 from tests.test_updater import LocalServer, make_update_zip, sha256_of
 
@@ -184,6 +185,76 @@ class UpdateDialogTests(unittest.TestCase):
                 self.assertIn("更新地址无效", dialog.status_label.text())
             finally:
                 dialog.reject()
+
+    def test_check_falls_back_to_mirror_after_network_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            serve = root / "serve"
+            serve.mkdir()
+            with LocalServer(serve) as server:
+                self._serve_manifest(
+                    serve,
+                    {
+                        "version": "1.03",
+                        "url": f"{server.base_url}/LuluDesktopPet-1.03.zip",
+                        "sha256": "a" * 64,
+                        "size": 10,
+                    },
+                )
+                good = f"{server.base_url}/latest.json"
+                bad = "http://127.0.0.1:1/latest.json"
+                with mock.patch.object(update_dialog_module, "mirror_urls", return_value=[bad, good]):
+                    dialog = UpdateDialog(
+                        "1.03",
+                        "https://github.com/0lieno0/luludeskpet/releases/latest/download/latest.json",
+                        updates_root=root / "updates",
+                    )
+                    dialog.show()
+                    try:
+                        self.assertTrue(wait_until(lambda: dialog.state == "up_to_date", self.app, timeout=15))
+                        self.assertEqual(dialog._check_index, 1)
+                    finally:
+                        dialog.reject()
+
+    def test_download_falls_back_to_mirror_after_network_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            serve = root / "serve"
+            serve.mkdir()
+            zip_path = make_update_zip(serve / "LuluDesktopPet-1.04.zip", version="1.04")
+            digest = sha256_of(zip_path)
+            size = zip_path.stat().st_size
+            with LocalServer(serve) as server:
+                self._serve_manifest(
+                    serve,
+                    {
+                        "version": "1.04",
+                        "url": "https://github.com/0lieno0/luludeskpet/releases/download/v1.04/LuluDesktopPet-1.04.zip",
+                        "sha256": digest,
+                        "size": size,
+                    },
+                )
+                manifest_url = f"{server.base_url}/latest.json"
+                bad_zip = "http://127.0.0.1:1/LuluDesktopPet-1.04.zip"
+                good_zip = f"{server.base_url}/LuluDesktopPet-1.04.zip"
+
+                def fake_mirror_urls(url):
+                    if url.endswith("latest.json"):
+                        return [url]
+                    return [bad_zip, good_zip]
+
+                with mock.patch.object(update_dialog_module, "mirror_urls", side_effect=fake_mirror_urls):
+                    dialog = UpdateDialog("1.03", manifest_url, updates_root=root / "updates")
+                    dialog.show()
+                    try:
+                        self.assertTrue(wait_until(lambda: dialog.state == "available", self.app))
+                        dialog.primary_button.click()
+                        self.assertTrue(wait_until(lambda: dialog.state == "ready", self.app, timeout=15))
+                        self.assertEqual(dialog._download_index, 1)
+                        self.assertIsNotNone(dialog.staged_dir)
+                        self.assertTrue((dialog.staged_dir / "LuluDesktopPet.exe").is_file())
+                    finally:
+                        dialog.reject()
 
 
 class UpdateMenuIntegrationTests(unittest.TestCase):

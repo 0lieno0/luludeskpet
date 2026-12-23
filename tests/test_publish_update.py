@@ -101,9 +101,22 @@ class PublishScriptTests(unittest.TestCase):
     def test_update_config_reads_manifest_url_from_env(self):
         with mock.patch.dict(os.environ, {"LULU_UPDATE_MANIFEST_URL": "http://127.0.0.1:8000/latest.json"}):
             self.assertEqual(update_config.manifest_url(), "http://127.0.0.1:8000/latest.json")
+            self.assertEqual(update_config.manifest_urls(), ["http://127.0.0.1:8000/latest.json"])
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop("LULU_UPDATE_MANIFEST_URL", None)
-            self.assertIn("OWNER/REPO", update_config.manifest_url())
+            self.assertIn("0lieno0/luludeskpet", update_config.manifest_url())
+            urls = update_config.manifest_urls()
+            self.assertEqual(urls[0], "https://github.com/0lieno0/luludeskpet/releases/latest/download/latest.json")
+            self.assertGreaterEqual(len(urls), 2)
+            for mirror in urls[1:]:
+                self.assertTrue(mirror.endswith(urls[0]))
+
+    def test_mirror_urls_only_expands_github_urls(self):
+        self.assertEqual(update_config.mirror_urls(""), [])
+        self.assertEqual(update_config.mirror_urls("https://example.com/a.zip"), ["https://example.com/a.zip"])
+        urls = update_config.mirror_urls("https://github.com/me/repo/releases/download/v1.04/a.zip")
+        self.assertEqual(urls[0], "https://github.com/me/repo/releases/download/v1.04/a.zip")
+        self.assertEqual(len(urls), 1 + len(update_config.MIRROR_PREFIXES))
 
 
 if __name__ == "__main__":
