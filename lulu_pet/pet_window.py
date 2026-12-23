@@ -1,15 +1,18 @@
 from __future__ import annotations
 
-import time
+import os
 import random
+import sys
+import time
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QPoint, QRect, Qt, QTimer
 from PySide6.QtGui import QAction, QBitmap, QColor, QImage, QMovie, QPainter, QPen, QPixmap
-from PySide6.QtWidgets import QApplication, QDialog, QMenu, QWidget
+from PySide6.QtWidgets import QApplication, QDialog, QMenu, QMessageBox, QWidget
 
+from . import __version__
 from .bubble import BubbleWidget
 from .character_gallery import CharacterGalleryDialog, load_character_entries
 from .contract_dialog import ContractDialog
@@ -26,10 +29,13 @@ from .menu_style import apply_lulu_menu_style
 from .models import PetSettings
 from .motion import DesktopBounds, MotionEngine, MotionFrame, MotionMode
 from .native_window import remove_windows_frame_artifacts
-from .paths import resource_path
+from .paths import project_root, resource_path, updates_dir
 from .settings import SettingsStore
 from .settings_dialog import SettingsDialog
 from .sticker_popup import StickerPopup
+from .update_config import manifest_url
+from .update_dialog import UpdateDialog
+from .updater import UPDATER_EXE_NAME, launch_updater
 
 
 LOW_QUALITY_STICKER_GIFS = {
@@ -312,9 +318,40 @@ class PetWindow(QWidget):
         top_action.triggered.connect(self.set_always_on_top)
         menu.addAction(top_action)
 
+        menu.addAction("检查更新", self.check_for_updates)
+
         menu.addSeparator()
         menu.addAction("退出", QApplication.instance().quit)
         return menu
+
+    def check_for_updates(self) -> None:
+        dialog = UpdateDialog(__version__, manifest_url(), parent=self)
+        if dialog.exec() != QDialog.DialogCode.Accepted or dialog.staged_dir is None:
+            return
+        self._install_update(dialog.staged_dir, dialog.version_dir)
+
+    def _install_update(self, staged_dir: Path, cleanup_dir: Path | None) -> None:
+        if not getattr(sys, "frozen", False):
+            QMessageBox.information(
+                self,
+                "检查更新",
+                "源码开发模式下不会自动替换程序目录。",
+            )
+            return
+        install_dir = project_root()
+        try:
+            launch_updater(
+                install_dir / UPDATER_EXE_NAME,
+                install_dir,
+                staged_dir,
+                updates_dir(),
+                os.getpid(),
+                cleanup_dir=cleanup_dir,
+            )
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.critical(self, "检查更新", f"启动更新程序失败：{exc}")
+            return
+        QApplication.instance().quit()
 
     def add_character_change_menu(self, menu: QMenu) -> QMenu:
         change_menu = apply_lulu_menu_style(QMenu("更换形象", menu))

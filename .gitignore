@@ -11,3 +11,4 @@ tmp_lulu09_frames/
 .superpowers/
 *.log
 config/*_records.json
+.lulu_updates/

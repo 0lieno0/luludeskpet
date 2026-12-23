@@ -170,6 +170,15 @@ class SettingsStoreTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"APPDATA": "Z:/should-not-be-used"}, clear=False):
             self.assertEqual(paths.user_settings_path(), paths.project_root() / "config" / "settings.json")
 
+    def test_frozen_build_stores_updates_under_localappdata(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(paths.sys, "frozen", True, create=True), mock.patch.dict(
+            os.environ, {"LOCALAPPDATA": tmp}
+        ):
+            self.assertEqual(paths.updates_dir(), Path(tmp) / "LuluDesktopPet" / "updates")
+
+    def test_source_run_updates_cache_stays_in_project(self):
+        self.assertEqual(paths.updates_dir(), paths.project_root() / ".lulu_updates" / "updates")
+
 
 if __name__ == "__main__":
     unittest.main()

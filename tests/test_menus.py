@@ -73,6 +73,7 @@ class MenuTests(unittest.TestCase):
                 self.assertIn("小游戏", texts)
                 self.assertIn("暂停移动", texts)
                 self.assertIn("保持置顶", texts)
+                self.assertIn("检查更新", texts)
                 self.assertIn("退出", texts)
                 focus_menu = submenu_by_text(menu, "专注模式")
                 self.assertEqual(action_texts(focus_menu), ["开始专注", "学习记录"])
@@ -282,6 +283,7 @@ class MenuTests(unittest.TestCase):
             self.assertIn("小游戏", texts)
             self.assertIn("暂停移动", texts)
             self.assertIn("保持置顶", texts)
+            self.assertIn("检查更新", texts)
             self.assertIn("退出", texts)
             focus_menu = submenu_by_text(menu, "专注模式")
             self.assertEqual(action_texts(focus_menu), ["开始专注", "学习记录"])
@@ -396,6 +398,7 @@ class MenuTests(unittest.TestCase):
             self.assertNotIn("小游戏", texts)
             self.assertNotIn("暂停移动", texts)
             self.assertNotIn("保持置顶", texts)
+            self.assertNotIn("检查更新", texts)
         finally:
             tray.hide()
             window.close()
