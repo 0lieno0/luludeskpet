@@ -121,7 +121,7 @@ class CharacterConsistencyTests(unittest.TestCase):
         finally:
             window.close()
 
-    def test_paused_drop_falls_to_floor_without_lifted_character(self):
+    def test_paused_drop_stays_in_place_without_lifted_character(self):
         settings = PetSettings(
             window_size=(220, 180),
             always_on_top=True,
@@ -143,6 +143,15 @@ class CharacterConsistencyTests(unittest.TestCase):
                 window._on_tick()
                 self.assertEqual(window._character_key, "body")
 
+            # 暂停状态下松手不下落，停在原地
+            self.assertEqual(window.motion.mode, MotionMode.FALLING)
+            self.assertEqual((window.motion.x, window.motion.y), (320, 100))
+            self.assertEqual(window._character_key, "body")
+
+            # 取消暂停后恢复下落并落地，形象仍回到 body
+            window.set_motion_paused(False)
+            for _ in range(120):
+                window._on_tick()
             self.assertEqual(window.motion.mode, MotionMode.IDLE)
             self.assertEqual(window.motion.y, window.motion.floor_y)
             self.assertEqual(window._character_key, "body")
