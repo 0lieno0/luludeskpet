@@ -7,7 +7,8 @@ from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtWidgets import QApplication, QDialog
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QApplication, QDialog, QLabel, QPushButton
 
 from lulu_pet.assets import AssetManager
 from lulu_pet.controller import PetController
@@ -289,6 +290,22 @@ class CharacterSizeDialogTests(unittest.TestCase):
     def test_out_of_range_initial_value_is_clamped(self):
         self.assertEqual(CharacterSizeDialog(900).percent(), CHARACTER_SCALE_MAX_PERCENT)
         self.assertEqual(CharacterSizeDialog(1).percent(), CHARACTER_SCALE_MIN_PERCENT)
+
+    def test_dialog_uses_lulu_warm_brown_theme(self):
+        dialog = CharacterSizeDialog(100)
+        style = dialog.styleSheet()
+
+        for token in ("#FFF4DA", "#3B271C", "#6F4A33", "#7B4D32", "#C78652", "#E8D2AE", "#FFEBC7"):
+            self.assertIn(token, style)
+        self.assertEqual(dialog.objectName(), "characterSizeDialog")
+        self.assertTrue(dialog.testAttribute(Qt.WA_TranslucentBackground) is False)
+
+        buttons = {button.objectName(): button.text() for button in dialog.findChildren(QPushButton)}
+        self.assertEqual(buttons.get("primaryButton"), "\u786e\u5b9a")
+        self.assertEqual(buttons.get("secondaryButton"), "\u53d6\u6d88")
+        self.assertEqual(buttons.get("closeButton"), "\u00d7")
+        hints = [label.text() for label in dialog.findChildren(QLabel) if label.objectName() == "hintLabel"]
+        self.assertEqual(hints, ["拖动滑块调节噜噜的大小（50%–500%）"])
 
     def test_settings_dialog_keeps_character_and_scale_fields(self):
         settings = replace(default_settings(), character_file="640 (1).gif", character_scale_percent=140)
