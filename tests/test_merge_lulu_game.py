@@ -214,6 +214,30 @@ class MergePhysicsTests(unittest.TestCase):
         self.assertGreaterEqual(ball.x, ball.radius - 0.5)
         self.assertLessEqual(ball.x, world.width - ball.radius + 0.5)
 
+    def test_dropped_ball_bounces_with_springy_restitution_and_squash(self):
+        world = MergeWorld(seed=1)
+        ball = world.drop(FIELD_WIDTH / 2, level=1)
+        floor_y = world.height - ball.radius
+        bounced = False
+        peak_y = None
+        saw_squash = False
+        for _ in range(240):
+            world.step(1.0 / 60)
+            if ball.squash_age >= 0:
+                saw_squash = True
+            if not bounced:
+                if ball.vy < 0 and ball.y < floor_y - 0.5:
+                    bounced = True
+                    peak_y = ball.y
+            else:
+                if ball.vy >= 0:
+                    break
+                peak_y = min(peak_y, ball.y)
+        self.assertTrue(bounced)
+        self.assertTrue(saw_squash)
+        self.assertIsNotNone(peak_y)
+        self.assertGreater(floor_y - peak_y, 45.0)
+
     def test_sleeping_balls_stay_still_without_jitter(self):
         world = MergeWorld(seed=1)
         ball = world.drop(150, level=3)
@@ -685,6 +709,28 @@ class MergeLuluWindowTests(unittest.TestCase):
                 self.assertFalse(window.isVisible())
                 self.assertFalse(window.results_visible)
                 self.assertEqual(finished, [True])
+            finally:
+                window.close()
+
+    def test_merge_pop_and_impact_wobble_squash_and_stretch(self):
+        from lulu_pet.games.merge_lulu import IMPACT_SQUASH_SECONDS, MERGE_POP_SECONDS, MergeBall
+
+        with tempfile.TemporaryDirectory() as tmp:
+            window = self.make_window(tmp)
+            try:
+                popping = MergeBall(x=100, y=100, level=4, pop_age=0.06)
+                sx, sy = window._ball_wobble_scale(popping)
+                self.assertGreater(sx, 1.05)
+                self.assertLess(sy, 0.95)
+
+                squashing = MergeBall(x=100, y=100, level=4, squash_age=IMPACT_SQUASH_SECONDS * 0.15)
+                sx, sy = window._ball_wobble_scale(squashing)
+                self.assertGreater(sx, 1.03)
+                self.assertLess(sy, 0.96)
+
+                settled = MergeBall(x=100, y=100, level=4)
+                self.assertEqual(window._ball_wobble_scale(settled), (1.0, 1.0))
+                self.assertGreater(MERGE_POP_SECONDS, 0.25)
             finally:
                 window.close()
 

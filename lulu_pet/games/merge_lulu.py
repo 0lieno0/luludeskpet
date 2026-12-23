@@ -69,8 +69,8 @@ DANGER_DURATION_SECONDS = 1.5
 STATIONARY_SPEED = 14.0
 
 GRAVITY = 1500.0
-RESTITUTION = 0.18
-WALL_RESTITUTION = 0.18
+RESTITUTION = 0.42
+WALL_RESTITUTION = 0.34
 BOUNCE_THRESHOLD = 90.0
 BALL_FRICTION = 0.2
 FLOOR_FRICTION = 0.995
@@ -91,7 +91,12 @@ DROP_WEIGHTS = ((1, 0.4), (2, 0.3), (3, 0.2), (4, 0.1))
 
 MERGE_CONTACT_TOLERANCE = 1.0
 MERGE_LOCK_SECONDS = 0.08
-MERGE_POP_SECONDS = 0.12
+MERGE_POP_SECONDS = 0.34
+IMPACT_SQUASH_SECONDS = 0.24
+MERGE_WOBBLE_X = 0.17
+MERGE_WOBBLE_Y = 0.22
+IMPACT_SQUASH_X = 0.12
+IMPACT_SQUASH_Y = 0.16
 FLASH_SECONDS = 0.35
 
 COMBO_WINDOW_SECONDS = 1.5
@@ -119,6 +124,7 @@ class MergeBall:
     sleep_timer: float = 0.0
     dropped: bool = False
     pop_age: float = -1.0
+    squash_age: float = -1.0
 
     @property
     def radius(self) -> float:
@@ -294,6 +300,10 @@ class MergeWorld:
                 ball.pop_age += h
                 if ball.pop_age >= MERGE_POP_SECONDS:
                     ball.pop_age = -1.0
+            if ball.squash_age >= 0:
+                ball.squash_age += h
+                if ball.squash_age >= IMPACT_SQUASH_SECONDS:
+                    ball.squash_age = -1.0
             if ball.sleeping:
                 continue
             ball.vy += GRAVITY * h
@@ -326,6 +336,8 @@ class MergeWorld:
             ball.y = max(radius, self.height - radius)
             if ball.vy > 0:
                 if ball.vy > 40.0:
+                    if ball.vy > 160.0:
+                        ball.squash_age = 0.0
                     ball.vy = -ball.vy * RESTITUTION
                 else:
                     ball.vy = 0.0
@@ -444,6 +456,9 @@ class MergeWorld:
                 if vn >= 0:
                     continue
                 restitution = RESTITUTION if -vn > BOUNCE_THRESHOLD else 0.0
+                if -vn > 320.0:
+                    a.squash_age = 0.0
+                    b.squash_age = 0.0
                 impulse = -(1.0 + restitution) * vn / inv_sum
                 a.vx -= impulse * inv_a * nx
                 a.vy -= impulse * inv_a * ny
@@ -902,16 +917,29 @@ class MergeLuluWindow(QWidget):
             painter.drawPixmap(self._fit_rect(pixmap, inner), pixmap, QRectF(pixmap.rect()))
         painter.restore()
 
-    def _paint_ball(self, painter: QPainter, field: QRect, ball: MergeBall) -> None:
-        radius = ball.radius
-        scale = 1.0
+    def _ball_wobble_scale(self, ball: MergeBall) -> tuple[float, float]:
+        scale_x = 1.0
+        scale_y = 1.0
         if ball.pop_age >= 0:
             progress = min(1.0, ball.pop_age / MERGE_POP_SECONDS)
-            scale = 1.0 + 0.16 * math.sin(math.pi * progress)
-        draw_radius = radius * scale
+            wave = math.sin(progress * math.pi * 3.0) * (1.0 - progress) ** 1.4
+            scale_x += MERGE_WOBBLE_X * wave
+            scale_y -= MERGE_WOBBLE_Y * wave
+        if ball.squash_age >= 0:
+            progress = min(1.0, ball.squash_age / IMPACT_SQUASH_SECONDS)
+            wave = math.sin(progress * math.pi * 2.0) * (1.0 - progress) ** 1.6
+            scale_x += IMPACT_SQUASH_X * wave
+            scale_y -= IMPACT_SQUASH_Y * wave
+        return scale_x, scale_y
+
+    def _paint_ball(self, painter: QPainter, field: QRect, ball: MergeBall) -> None:
+        radius = ball.radius
+        scale_x, scale_y = self._ball_wobble_scale(ball)
+        rx = radius * scale_x
+        ry = radius * scale_y
         cx = field.left() + ball.x
         cy = field.top() + ball.y
-        rect = QRectF(cx - draw_radius, cy - draw_radius, draw_radius * 2, draw_radius * 2)
+        rect = QRectF(cx - rx, cy - ry, rx * 2, ry * 2)
 
         painter.setPen(Qt.NoPen)
         painter.setBrush(QColor(143, 99, 70, 36))
@@ -929,7 +957,7 @@ class MergeLuluWindow(QWidget):
 
         pixmap = self._pixmap_for_level(ball.level)
         if not pixmap.isNull():
-            inner = rect.adjusted(draw_radius * 0.16, draw_radius * 0.16, -draw_radius * 0.16, -draw_radius * 0.16)
+            inner = rect.adjusted(rx * 0.16, ry * 0.16, -rx * 0.16, -ry * 0.16)
             clip = QPainterPath()
             clip.addEllipse(inner)
             painter.save()
@@ -938,7 +966,7 @@ class MergeLuluWindow(QWidget):
             painter.restore()
 
         if ball.level == TIER_COUNT:
-            badge = QRectF(cx - 23.0, cy + draw_radius - 20.0, 46.0, 16.0)
+            badge = QRectF(cx - 23.0, cy + ry - 20.0, 46.0, 16.0)
             painter.setPen(QPen(QColor("#8F6346"), 1.0))
             painter.setBrush(QColor("#C78652"))
             painter.drawRoundedRect(badge, 8, 8)
