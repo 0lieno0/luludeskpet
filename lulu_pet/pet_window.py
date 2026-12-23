@@ -177,6 +177,9 @@ class PetWindow(QWidget):
 
     def set_motion_paused(self, paused: bool) -> None:
         self._motion_paused = paused
+        if not self._resting and not self._sticker_active and not self._focus_active:
+            self._apply_character_for_mode(self.motion.mode)
+        self.update()
 
     def trigger_random_action(self) -> None:
         mode = self.motion_random_mode()
@@ -534,6 +537,10 @@ class PetWindow(QWidget):
             self.update()
             return
         if self._motion_paused:
+            if self.motion.mode == MotionMode.FALLING:
+                self._motion_frame = self.motion.tick()
+                self.move(self._motion_frame.x, self._motion_frame.y)
+                self._apply_character_for_mode(self._motion_frame.mode)
             self.update()
             return
         self._motion_frame = self.motion.tick()
@@ -608,6 +615,8 @@ class PetWindow(QWidget):
         self._load_character(self._character_assets[key])
 
     def _character_key_for_mode(self, mode: MotionMode) -> str:
+        if self._motion_paused:
+            return "body"
         if mode in (MotionMode.DRAGGED, MotionMode.FALLING):
             return "lifted"
         return "body"
