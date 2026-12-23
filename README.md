@@ -58,6 +58,7 @@ python run_lulu_pet.py
 - 右键 `专注模式`：开始专注或查看学习记录。
 - 右键 `小游戏`：打开“打噜鼠”、“贪吃噜”、“2048噜”或“Flappy Lulu”。
 - 右键 `签订契约`：输入你希望噜噜称呼你的名字。之后气泡里原本的 `shouting` 会替换成这个称呼。
+- 右键 `检查更新`：从 GitHub Releases 检查新版本，一键下载、校验并自动替换重启。
 - 右键 `更换形象`：在多个噜噜形象之间切换。当前包含“游泳噜噜”、“睡衣噜噜”、“得瑟噜噜”、“小鸭噜噜”、“小象噜噜”、“野人噜噜”、“粉嘟嘟噜”和“霸王龙噜”。
 - 系统托盘图标：也可以打开显示/隐藏、专注模式、休息、签订契约、暂停移动、置顶、开机自启动、退出等操作。
 
@@ -70,6 +71,17 @@ python run_lulu_pet.py
 - 打包运行时配置保存在 `%APPDATA%\LuluDesktopPet\settings.json`，替换/升级 `LuluDesktopPet` 文件夹不会丢失；首次启动会自动从旧版 `_internal/config/settings.json` 迁移。
 - 如果取消弹窗，或输入空白内容，原来的称呼不会改变。
 - 当前选中的形象（包括图库里的任意一张）也会一起保存，下次打开直接沿用，不用重新设置。
+
+### 检查更新 🔄
+
+- 在右键菜单或托盘菜单点 `检查更新`，噜噜会读取 GitHub Releases 里的 `latest.json` 清单并与当前版本比较。
+- 有新版本时显示版本号、更新说明和安装包大小；点 `立即更新` 后会下载更新包、校验 SHA256、解压并自动重启完成替换。
+- 更新过程由独立的小工具 `LuluUpdater.exe` 执行：等待旧进程退出，备份旧目录，替换失败会自动回滚；下载中断/取消不会留下半截文件。
+- 更新不会清除 `%APPDATA%\LuluDesktopPet\settings.json`，当前形象和契约名会保留。
+- 更新源为 `https://github.com/0lieno0/luludeskpet/releases/latest/download/latest.json`（写在 `lulu_pet/update_config.py`；可用环境变量 `LULU_UPDATE_MANIFEST_URL` 临时覆盖）。
+- 检查更新和下载都内置了镜像回退：GitHub 直连失败时会自动依次尝试 `gh-proxy.com`、`ghfast.top`；下载下来的更新包仍必须通过 `latest.json` 里的 SHA256 校验，校验不过会继续换线路。
+- 从旧版升级到带自动更新的第一版时，需要先把包含 `LuluUpdater.exe` 的新版 zip 手动发给朋友一次；之后在 GitHub Releases 发布新版本即可被“检查更新”发现。
+- 下载缓存位于 `%LOCALAPPDATA%\LuluDesktopPet\updates`，成功替换后自动清理；日志写入 `update.log`。
 
 ### 专注模式 🍊
 
@@ -147,6 +159,7 @@ assets/lulu_FocusMode/
 
 - `assets/manifest.json` 可配置动作素材和台词。
 - 设置文件保存窗口大小、置顶、说话间隔、边缘限制、开机自启动、移动速度、契约称呼和当前形象（`character_file`）。源码运行时位于 `config/settings.json`；打包版位于 `%APPDATA%\LuluDesktopPet\settings.json`（首次启动会迁移旧 `_internal/config/settings.json`），退出时以及更换形象/签订契约时写入。
+- 更新配置文件：`lulu_pet/update_config.py` 保存 GitHub Releases 的 `latest.json` 地址；`scripts/publish_update.py` 用于生成清单和上传 GitHub Releases；`lulu-updater.spec` 用于打包 `LuluUpdater.exe`。
 - `config/focus_records.json` 保存专注模式学习记录。
 - `config/*_records.json` 保存各小游戏最高纪录；这些文件由游戏运行时按需创建。
 
@@ -163,9 +176,29 @@ tests/           单元测试
 scripts/         素材处理和辅助脚本
 ```
 
+## 发布与自动更新
+
+1. 确认本版本改动、测试通过并合并回 `lulu`，递增 `VERSION` / `lulu_pet/__init__.py` / `pyproject.toml` 并打 tag。
+2. 打包主程序：`.venv/Scripts/python.exe -m PyInstaller lulu-pet.spec --noconfirm --distpath dist_v版本 --workpath build_v版本`。
+3. 打包更新助手：`.venv/Scripts/python.exe -m PyInstaller lulu-updater.spec --noconfirm --distpath dist_updater --workpath build_updater`，把 `dist_updater/LuluUpdater.exe` 放到 `LuluDesktopPet/LuluUpdater.exe`。
+4. 压缩整个 `LuluDesktopPet/` 目录为 zip（顶层必须是 `LuluDesktopPet/`，里面包含 `LuluDesktopPet.exe`、`LuluUpdater.exe` 和 `_internal/`）。
+5. 更新源已配置为 `https://github.com/0lieno0/luludeskpet/releases/latest/download/latest.json`，对应公开仓库 `0lieno0/luludeskpet`。
+6. 发布新版本（需要 `GITHUB_TOKEN`，对目标仓库有 contents: write 权限）：
+
+```bash
+GITHUB_TOKEN=你的token .venv/Scripts/python.exe scripts/publish_update.py \
+  --repo 0lieno0/luludeskpet --version 1.04 \
+  --zip D:/lulu/north-cell-release/LuluDesktopPet-v1.04.zip \
+  --notes "更新说明" --publish
+```
+
+脚本会在 GitHub 创建/复用 `v1.04` Release，上传 `LuluDesktopPet-v1.04.zip` 和 `latest.json`；朋友端点击 `检查更新` 即可同步。只生成 `latest.json` 不上传时去掉 `--publish` 与 token 即可。
+
+没有 token 时也可以在 GitHub 网页手动发布：进入仓库的 Releases → 新建 `v1.04` 标签的 Release（不要勾选 prerelease）→ 上传 `LuluDesktopPet-v1.04.zip` 和 `latest.json` 两个附件 → Publish release。`releases/latest` 会自动指向这个版本。
+
 ## 版本管理
 
-- 主分支固定为 `lulu`，只接受验证通过后的合并；所有更新都从 `lulu` 切出功能分支开发。目前版本号记录在 `VERSION` 文件与 Git tag 中（初始版本 `v1.00`，当前 `v1.03`）。
+- 主分支固定为 `lulu`，只接受验证通过后的合并；所有更新都从 `lulu` 切出功能分支开发。目前版本号记录在 `VERSION` 文件与 Git tag 中（初始版本 `v1.00`，当前 `v1.04`）。
 - 工作流程：
   1. 从主分支切新分支：`git switch lulu && git switch -c feat/xxx`
   2. 开发并运行测试：`QT_QPA_PLATFORM=offscreen .venv/Scripts/python.exe -m unittest discover -s tests`

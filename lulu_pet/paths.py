@@ -33,3 +33,16 @@ def user_settings_path() -> Path:
 
 def legacy_settings_path() -> Path:
     return resource_path("config", "settings.json")
+
+
+def user_cache_dir() -> Path:
+    """Cache/update workspace under LOCALAPPDATA for frozen builds."""
+    if getattr(sys, "frozen", False):
+        base = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA")
+        if base:
+            return Path(base) / APP_DIR_NAME
+    return project_root() / ".lulu_updates"
+
+
+def updates_dir() -> Path:
+    return user_cache_dir() / "updates"
