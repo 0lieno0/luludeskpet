@@ -76,6 +76,79 @@ class CharacterConsistencyTests(unittest.TestCase):
         finally:
             window.close()
 
+    def test_paused_drag_keeps_current_body_character(self):
+        settings = PetSettings(
+            window_size=(220, 180),
+            always_on_top=True,
+            speech_interval_seconds=45,
+            edge_snap=True,
+            autostart=False,
+        )
+        window = PetWindow(PetController(AssetManager(None)), settings)
+        try:
+            window.motion = MotionEngine(DesktopBounds(0, 0, 800, 600), size=(220, 180), x=300, y=100)
+            window.set_motion_paused(True)
+            window.motion.start_drag()
+            window._motion_frame = window.motion.drag_to(320, 120)
+            window._apply_character_for_mode(window._motion_frame.mode)
+
+            self.assertEqual(window._motion_frame.mode, MotionMode.DRAGGED)
+            self.assertEqual(window._character_key, "body")
+            self.assertEqual(window._character_assets[window._character_key].name, "qq_lulu_12.gif")
+        finally:
+            window.close()
+
+    def test_pausing_motion_restores_body_character_while_dragged(self):
+        settings = PetSettings(
+            window_size=(220, 180),
+            always_on_top=True,
+            speech_interval_seconds=45,
+            edge_snap=True,
+            autostart=False,
+        )
+        window = PetWindow(PetController(AssetManager(None)), settings)
+        try:
+            window.motion = MotionEngine(DesktopBounds(0, 0, 800, 600), size=(220, 180), x=300, y=100)
+            window.motion.start_drag()
+            window._motion_frame = window.motion.drag_to(320, 120)
+            window._apply_character_for_mode(window._motion_frame.mode)
+            self.assertEqual(window._character_key, "lifted")
+
+            window.set_motion_paused(True)
+
+            self.assertEqual(window._character_key, "body")
+            self.assertEqual(window._character_assets["body"].name, "qq_lulu_12.gif")
+        finally:
+            window.close()
+
+    def test_paused_drop_falls_to_floor_without_lifted_character(self):
+        settings = PetSettings(
+            window_size=(220, 180),
+            always_on_top=True,
+            speech_interval_seconds=45,
+            edge_snap=True,
+            autostart=False,
+        )
+        window = PetWindow(PetController(AssetManager(None)), settings)
+        try:
+            window.motion = MotionEngine(DesktopBounds(0, 0, 800, 600), size=(220, 180), x=300, y=100)
+            window.set_motion_paused(True)
+            window.motion.start_drag()
+            window._motion_frame = window.motion.drag_to(320, 100)
+            window._apply_character_for_mode(window._motion_frame.mode)
+            window.motion.release_drag()
+
+            self.assertEqual(window.motion.mode, MotionMode.FALLING)
+            for _ in range(120):
+                window._on_tick()
+                self.assertEqual(window._character_key, "body")
+
+            self.assertEqual(window.motion.mode, MotionMode.IDLE)
+            self.assertEqual(window.motion.y, window.motion.floor_y)
+            self.assertEqual(window._character_key, "body")
+        finally:
+            window.close()
+
 
 if __name__ == "__main__":
     unittest.main()
