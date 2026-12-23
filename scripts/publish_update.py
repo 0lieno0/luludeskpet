@@ -70,6 +70,8 @@ def _api_request(
     token: str,
     data: bytes | None = None,
     content_type: str | None = None,
+    allow_not_found: bool = False,
+    timeout: float = 120,
 ) -> tuple[int, Any]:
     headers = {
         "Authorization": f"Bearer {token}",
@@ -81,7 +83,7 @@ def _api_request(
         headers["Content-Type"] = content_type
     request = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(request, timeout=120) as response:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
             raw = response.read()
             if not raw:
                 return response.status, None
@@ -91,6 +93,8 @@ def _api_request(
                 return response.status, raw
     except urllib.error.HTTPError as exc:
         body = exc.read().decode("utf-8", errors="replace")
+        if allow_not_found and exc.code == 404:
+            return 404, None
         raise RuntimeError(f"GitHub API {method} {url} 失败（HTTP {exc.code}）：{body[:500]}") from exc
     except urllib.error.URLError as exc:
         raise RuntimeError(f"无法连接 GitHub：{exc}") from exc
@@ -98,7 +102,12 @@ def _api_request(
 
 def _ensure_release(repo: str, version: str, token: str, notes: str) -> dict[str, Any]:
     tag = f"v{version}"
-    status, release = _api_request("GET", f"{GITHUB_API}/repos/{repo}/releases/tags/{tag}", token)
+    status, release = _api_request(
+        "GET",
+        f"{GITHUB_API}/repos/{repo}/releases/tags/{tag}",
+        token,
+        allow_not_found=True,
+    )
     if status == 200 and isinstance(release, dict):
         # 已存在的同名发布：更新说明即可
         payload = json.dumps({"body": notes}).encode("utf-8")
@@ -141,7 +150,7 @@ def _upload_asset(release: dict[str, Any], repo: str, asset_name: str, data: byt
         f"{GITHUB_UPLOAD_API}/repos/{repo}/releases/{release['id']}/assets"
         f"?name={urllib.parse.quote(asset_name)}"
     )
-    _api_request("POST", url, token, data=data, content_type=content_type)
+    _api_request("POST", url, token, data=data, content_type=content_type, timeout=600)
 
 
 def publish_release(repo: str, version: str, zip_path: Path, notes: str, token: str) -> dict[str, Any]:
