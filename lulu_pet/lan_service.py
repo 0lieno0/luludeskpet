@@ -357,7 +357,7 @@ class LanService:
                 name=request["name"],
                 host=addr[0],
                 tcp_port=known.tcp_port if known else 0,
-                character_file=known.character_file if known else "qq_lulu_12.gif",
+                character_file=request["character_file"],
                 status=known.status if known else "online",
                 last_seen=now,
             )
@@ -402,7 +402,15 @@ class LanService:
         request_id = new_request_id()
         with self._lock:
             identity = self.identity
-        payload = build_request(request_id, identity.peer_id, identity.display_name, action, clean_text(text))
+            character_file = self.character_file
+        payload = build_request(
+            request_id,
+            identity.peer_id,
+            identity.display_name,
+            action,
+            clean_text(text),
+            character_file,
+        )
         try:
             with socket.create_connection((peer.host, peer.tcp_port), timeout=3.0) as conn:
                 conn.settimeout(self.request_timeout)

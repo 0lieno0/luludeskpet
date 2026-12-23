@@ -14,6 +14,7 @@ from .paths import resource_path
 GUEST_WINDOW_SIZE = (184, 176)
 GUEST_TAG_HEIGHT = 25
 GUEST_VISIT_DURATION_MS = 18000
+GUEST_DEFAULT_HOLD_MS = 2000
 GUEST_TICK_MS = 40
 GUEST_SPEED = 2
 
@@ -37,6 +38,7 @@ class LanGuestWindow(QWidget):
         character_file: str = DEFAULT_CHARACTER_FILE,
         *,
         duration_ms: int = GUEST_VISIT_DURATION_MS,
+        default_hold_ms: int = GUEST_DEFAULT_HOLD_MS,
         start_side: str = "left",
     ):
         super().__init__(None)
@@ -57,17 +59,9 @@ class LanGuestWindow(QWidget):
 
         self._movie: QMovie | None = None
         self._pixmap = QPixmap()
-        path = _resolve_guest_gif(character_file)
-        movie = QMovie(str(path))
-        if movie.isValid():
-            movie.setCacheMode(QMovie.CacheAll)
-            movie.frameChanged.connect(lambda _: self.update())
-            self._movie = movie
-            movie.start()
-        else:
-            pixmap = QPixmap(str(path))
-            if not pixmap.isNull():
-                self._pixmap = pixmap
+        self._target_character_file = clean_character_file(character_file) or DEFAULT_CHARACTER_FILE
+        # 入场先显示 #126，过一会儿再换成对方当前携带的形象。
+        self._load_character(DEFAULT_CHARACTER_FILE)
 
         screen = QApplication.primaryScreen()
         bounds = screen.availableGeometry() if screen else QRect(0, 0, 1280, 720)
@@ -76,6 +70,11 @@ class LanGuestWindow(QWidget):
         x = bounds.left() - self.width() if self._direction > 0 else bounds.right() + 1
         y = bounds.bottom() - self.height() + 1
         self.move(x, y)
+
+        self._switch_timer = QTimer(self)
+        self._switch_timer.setSingleShot(True)
+        self._switch_timer.timeout.connect(self._switch_to_target)
+        self._switch_timer.start(max(0, int(default_hold_ms)))
 
         self._walk_timer = QTimer(self)
         self._walk_timer.timeout.connect(self._walk_step)
@@ -91,6 +90,41 @@ class LanGuestWindow(QWidget):
     def direction(self) -> int:
         return self._direction
 
+    @property
+    def current_character_file(self) -> str:
+        return self._character_file
+
+    @property
+    def target_character_file(self) -> str:
+        return self._target_character_file
+
+    def _load_character(self, character_file: str) -> None:
+        if self._movie is not None:
+            self._movie.stop()
+            self._movie.deleteLater()
+            self._movie = None
+        self._pixmap = QPixmap()
+        path = _resolve_guest_gif(character_file)
+        self._character_file = path.name
+        movie = QMovie(str(path))
+        if movie.isValid():
+            movie.setCacheMode(QMovie.CacheAll)
+            movie.frameChanged.connect(self._on_movie_frame)
+            self._movie = movie
+            movie.start()
+        else:
+            pixmap = QPixmap(str(path))
+            if not pixmap.isNull():
+                self._pixmap = pixmap
+
+    def _on_movie_frame(self, _frame: int) -> None:
+        self.update()
+
+    def _switch_to_target(self) -> None:
+        if self._target_character_file and self._target_character_file != self._character_file:
+            self._load_character(self._target_character_file)
+            self.update()
+
     def _walk_step(self) -> None:
         x = self.x() + GUEST_SPEED * self._direction
         if x >= self._bounds.right() - self.width() + 1:
@@ -103,6 +137,7 @@ class LanGuestWindow(QWidget):
         self.update()
 
     def closeEvent(self, event):  # noqa: N802 - Qt override
+        self._switch_timer.stop()
         self._walk_timer.stop()
         self._leave_timer.stop()
         if self._movie is not None:
@@ -113,6 +148,7 @@ class LanGuestWindow(QWidget):
             self.visitFinished.emit()
 
     def hideEvent(self, event):  # noqa: N802 - Qt override
+        self._switch_timer.stop()
         self._walk_timer.stop()
         self._leave_timer.stop()
         if self._movie is not None:

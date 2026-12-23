@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import QPoint, QPointF, QRect, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen, QRegion
-from PySide6.QtWidgets import QLabel, QWidget
+from PySide6.QtWidgets import QLabel, QPushButton, QWidget
 
 from .native_window import remove_windows_frame_artifacts
 
@@ -34,7 +34,31 @@ class BubbleWidget(QWidget):
         self._anchor: QWidget | None = None
         self._anchor_offset = QPoint()
 
-    def show_message(self, text: str, anchor: QWidget, duration_ms: int = 2600) -> None:
+        self.close_button = QPushButton("\u00d7", self)
+        self.close_button.setObjectName("bubbleCloseButton")
+        self.close_button.setFixedSize(20, 20)
+        self.close_button.setCursor(Qt.PointingHandCursor)
+        self.close_button.setToolTip("关闭气泡")
+        self.close_button.setStyleSheet(
+            "QPushButton#bubbleCloseButton {"
+            " background: transparent; color: #7B4D32; border: none;"
+            " font-size: 15px; font-weight: 700; padding: 0;"
+            "}"
+            "QPushButton#bubbleCloseButton:hover {"
+            " background: rgba(199, 134, 82, 70); border-radius: 10px;"
+            "}"
+        )
+        self.close_button.clicked.connect(self.hide)
+        self.close_button.hide()
+
+    def show_message(
+        self,
+        text: str,
+        anchor: QWidget,
+        duration_ms: int = 2600,
+        *,
+        closable: bool = False,
+    ) -> None:
         if not text:
             return
         if not anchor.isVisible():
@@ -42,11 +66,18 @@ class BubbleWidget(QWidget):
             return
         self.label.setText(text)
         self.label.adjustSize()
-        width = min(max(self.label.width() + 16, 160), 300)
+        base_width = min(max(self.label.width() + 16, 160), 300)
+        width = base_width + (24 if closable else 0)
         height = self.label.height() + 24
         self.resize(width, height)
         self._apply_shape_mask()
-        self.label.setGeometry(8, 5, width - 16, height - 18)
+        self.label.setGeometry(8, 5, base_width - 16, height - 18)
+        if closable:
+            self.close_button.show()
+            self.close_button.raise_()
+            self.close_button.move(width - 28, 8)
+        else:
+            self.close_button.hide()
 
         anchor_pos = anchor.mapToGlobal(anchor.rect().topLeft())
         x = anchor_pos.x() + max(0, (anchor.width() - width) // 2)
