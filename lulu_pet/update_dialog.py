@@ -1,12 +1,15 @@
 from __future__ import annotations
 
-import hashlib
+import queue
+import threading
+import urllib.error
+import urllib.parse
+import urllib.request
+from dataclasses import replace
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer, QUrl
-from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
-    QApplication,
     QDialog,
     QHBoxLayout,
     QLabel,
@@ -18,9 +21,12 @@ from PySide6.QtWidgets import (
 from .paths import updates_dir
 from .update_config import mirror_urls
 from .updater import (
+    MAX_MANIFEST_BYTES,
+    USER_AGENT,
+    UpdateCancelled,
     UpdateError,
     UpdateInfo,
-    USER_AGENT,
+    download_update,
     extract_update,
     is_newer_version,
     parse_manifest,
@@ -107,15 +113,42 @@ QPushButton#closeButton:hover {
 """
 
 
-_NETWORK_MANAGER: QNetworkAccessManager | None = None
+class _FatalCheckError(UpdateError):
+    """404 等无需继续尝试镜像的错误。"""
 
 
-def _shared_manager() -> QNetworkAccessManager:
-    """Reuse one QNetworkAccessManager; destroying it per dialog can hang Qt network cleanup."""
-    global _NETWORK_MANAGER
-    if _NETWORK_MANAGER is None:
-        _NETWORK_MANAGER = QNetworkAccessManager()
-    return _NETWORK_MANAGER
+def _valid_http_url(url: str) -> bool:
+    try:
+        parsed = urllib.parse.urlparse(url)
+    except ValueError:
+        return False
+    return parsed.scheme.lower() in ("http", "https") and bool(parsed.netloc)
+
+
+def _fetch_manifest_url(url: str, timeout: float = 12.0) -> UpdateInfo:
+    request = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": USER_AGENT,
+            "Accept": "application/json",
+            "Cache-Control": "no-cache",
+        },
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            raw = response.read(MAX_MANIFEST_BYTES + 1)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            raise _FatalCheckError("找不到更新清单（404），可能还没有发布新版本") from exc
+        raise UpdateError(f"检查更新失败（服务器返回 {exc.code}）") from exc
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        reason = getattr(exc, "reason", exc)
+        if isinstance(exc, TimeoutError) or isinstance(reason, TimeoutError) or "timed out" in str(reason).lower():
+            raise UpdateError("检查更新超时，请检查网络后重试") from exc
+        raise UpdateError(f"检查更新失败，请检查网络后重试：{reason}") from exc
+    if len(raw) > MAX_MANIFEST_BYTES:
+        raise UpdateError("更新清单过大，已拒绝")
+    return parse_manifest(raw)
 
 
 def _format_bytes(size: int) -> str:
@@ -127,7 +160,11 @@ def _format_bytes(size: int) -> str:
 
 
 class UpdateDialog(QDialog):
-    """检查更新 / 下载 / 校验 / 解压；准备完成后 accept()，由调用方启动更新助手。"""
+    """检查更新 / 下载 / 校验 / 解压；准备完成后 accept()，由调用方启动更新助手。
+
+    网络与解压放在后台线程（Python urllib），通过队列回传事件给 Qt 主线程：
+    避免 QtNetwork 在真实 HTTPS 请求后退出时触发底层 SSL 清理崩溃。
+    """
 
     def __init__(
         self,
@@ -151,24 +188,17 @@ class UpdateDialog(QDialog):
         self.version_dir: Path | None = None
 
         self._closing = False
-        self._timed_out = False
-        self._cancel_requested = False
+        self._token = 0
+        self._cancel_event = threading.Event()
+        self._events: queue.Queue = queue.Queue()
         self._retry_action = "check"
-        self._reply: QNetworkReply | None = None
-        self._download_file = None
-        self._download_hasher = None
         self._download_done = 0
         self._download_total = 0
-        self._download_final_path: Path | None = None
-        self._download_part_path: Path | None = None
 
-        self._manager = _shared_manager()
-        self._check_timer = QTimer(self)
-        self._check_timer.setSingleShot(True)
-        self._check_timer.timeout.connect(self._on_check_timeout)
-        self._download_timer = QTimer(self)
-        self._download_timer.setSingleShot(True)
-        self._download_timer.timeout.connect(self._on_download_timeout)
+        self._poll_timer = QTimer(self)
+        self._poll_timer.setInterval(40)
+        self._poll_timer.timeout.connect(self._drain_events)
+        self._poll_timer.start()
 
         self.setObjectName("updateDialog")
         self.setWindowTitle("检查更新")
@@ -236,18 +266,141 @@ class UpdateDialog(QDialog):
         if auto_start:
             QTimer.singleShot(0, self.start_check)
 
+    # ---------- 后台线程 ----------
+    def _next_token(self) -> tuple[int, threading.Event]:
+        self._cancel_event.set()
+        self._cancel_event = threading.Event()
+        self._token += 1
+        return self._token, self._cancel_event
+
+    def _check_worker(self, token: int, cancelled: threading.Event, urls: list[str]) -> None:
+        last_error = "检查更新失败，请检查网络后重试"
+        for index, url in enumerate(urls):
+            if cancelled.is_set():
+                return
+            try:
+                info = _fetch_manifest_url(url)
+            except _FatalCheckError as exc:
+                self._events.put(("check_error", token, str(exc)))
+                return
+            except UpdateError as exc:
+                last_error = str(exc)
+                continue
+            except Exception as exc:  # noqa: BLE001 - 后台线程统一转成用户可读错误
+                last_error = f"检查更新失败，请检查网络后重试：{exc}"
+                continue
+            self._events.put(("check_ok", token, index, info))
+            return
+        self._events.put(("check_error", token, last_error))
+
+    def _download_worker(
+        self,
+        token: int,
+        cancelled: threading.Event,
+        info: UpdateInfo,
+        version_dir: Path,
+        urls: list[str],
+    ) -> None:
+        last_error = "下载更新失败，请检查网络后重试"
+        zip_path: Path | None = None
+        used_index = 0
+        for index, url in enumerate(urls):
+            if cancelled.is_set():
+                self._events.put(("download_cancelled", token))
+                return
+            if index > 0:
+                self._events.put(("download_retry", token, index))
+            candidate = replace(info, url=url)
+
+            def progress(done: int, total: int, idx: int = index) -> None:
+                self._events.put(("download_progress", token, idx, done, total))
+
+            try:
+                zip_path = download_update(
+                    candidate,
+                    version_dir,
+                    progress=progress,
+                    cancelled=cancelled,
+                    timeout=60.0,
+                )
+                used_index = index
+                break
+            except UpdateCancelled:
+                self._events.put(("download_cancelled", token))
+                return
+            except UpdateError as exc:
+                last_error = str(exc)
+                continue
+            except Exception as exc:  # noqa: BLE001
+                last_error = f"下载更新失败，请检查网络后重试：{exc}"
+                continue
+
+        if cancelled.is_set():
+            self._events.put(("download_cancelled", token))
+            return
+        if zip_path is None:
+            self._events.put(("download_error", token, last_error))
+            return
+
+        self._events.put(("extract", token, used_index))
+        try:
+            staged = extract_update(zip_path, version_dir / "extracted")
+        except UpdateError as exc:
+            self._events.put(("download_error", token, str(exc)))
+            return
+        except Exception as exc:  # noqa: BLE001
+            self._events.put(("download_error", token, f"解压更新包失败：{exc}"))
+            return
+        self._events.put(("ready", token, staged))
+
+    # ---------- 主线程事件处理 ----------
+    def _drain_events(self) -> None:
+        while True:
+            try:
+                event = self._events.get_nowait()
+            except queue.Empty:
+                break
+            kind = event[0]
+            token = event[1]
+            payload = event[2:]
+            if token != self._token or self._closing:
+                continue
+            if kind == "check_ok":
+                self._on_check_ok(payload[0], payload[1])
+            elif kind == "check_error":
+                self._set_error(payload[0], "check")
+            elif kind == "download_retry":
+                self._download_index = payload[0]
+                version = self.info.version if self.info else ""
+                self.progress_bar.setRange(0, 0)
+                self.status_label.setText(f"主线路下载失败，正在尝试备用线路下载 v{version}…")
+            elif kind == "download_progress":
+                self._download_index = payload[0]
+                self._on_download_progress(payload[1], payload[2])
+            elif kind == "extract":
+                self.status_label.setText("正在解压并校验更新…")
+                self.progress_bar.setRange(0, 1000)
+                self.progress_bar.setValue(1000)
+            elif kind == "download_cancelled":
+                self._on_download_cancelled()
+            elif kind == "download_error":
+                self.staged_dir = None
+                self._set_error(payload[0], "download")
+            elif kind == "ready":
+                self.staged_dir = payload[0]
+                self.state = "ready"
+                self.status_label.setText("更新已准备好，正在重启并安装…")
+                self.accept()
+
     # ---------- 检查更新 ----------
     def start_check(self) -> None:
         if self._closing:
             return
-        self._abort_reply()
         self.info = None
         self.staged_dir = None
         self.version_dir = None
         self.state = "checking"
         self._retry_action = "check"
-        self._timed_out = False
-        self._cancel_requested = False
         self.status_label.setText("正在检查更新…")
         self.notes_label.hide()
         self.progress_bar.hide()
@@ -256,71 +409,20 @@ class UpdateDialog(QDialog):
         self.secondary_button.setEnabled(True)
 
         urls = mirror_urls(self.manifest_url)
-        url = QUrl(urls[0]) if urls else QUrl()
-        if not urls or not url.isValid() or url.scheme().lower() not in ("http", "https"):
+        if not urls or not _valid_http_url(urls[0]):
             self._set_error("更新地址无效，请检查网络配置", "check")
             return
+        token, cancelled = self._next_token()
         self._check_urls = urls
         self._check_index = 0
-        self._start_check_request()
+        threading.Thread(
+            target=self._check_worker,
+            args=(token, cancelled, urls),
+            daemon=True,
+        ).start()
 
-    def _start_check_request(self) -> None:
-        self._timed_out = False
-        url = QUrl(self._check_urls[self._check_index])
-        if self._check_index > 0:
-            self.status_label.setText("正在尝试备用线路检查更新…")
-        request = QNetworkRequest(url)
-        request.setHeader(QNetworkRequest.KnownHeaders.UserAgentHeader, USER_AGENT)
-        request.setRawHeader(b"Accept", b"application/json")
-        request.setRawHeader(b"Cache-Control", b"no-cache")
-        request.setTransferTimeout(12000)
-        reply = self._manager.get(request)
-        self._reply = reply
-        reply.finished.connect(lambda r=reply: self._on_check_finished(r))
-        self._check_timer.start(13000)
-
-    def _try_next_check_url(self) -> bool:
-        if self._check_index + 1 >= len(self._check_urls):
-            return False
-        self._check_index += 1
-        self._start_check_request()
-        return True
-
-    def _on_check_timeout(self) -> None:
-        if self._reply is None:
-            return
-        self._timed_out = True
-        self._reply.abort()
-
-    def _on_check_finished(self, reply: QNetworkReply) -> None:
-        if reply is not self._reply:
-            reply.deleteLater()
-            return
-        self._reply = None
-        self._check_timer.stop()
-        error = reply.error()
-        status_code = reply.attribute(QNetworkRequest.Attribute.HttpStatusCodeAttribute)
-        error_string = reply.errorString()
-        payload = bytes(reply.readAll()) if error == QNetworkReply.NetworkError.NoError else b""
-        reply.deleteLater()
-        if self._closing:
-            return
-        if self._timed_out:
-            if not self._try_next_check_url():
-                self._set_error("检查更新超时，请检查网络后重试", "check")
-            return
-        if error != QNetworkReply.NetworkError.NoError:
-            if status_code == 404 or error == QNetworkReply.NetworkError.ContentNotFoundError:
-                self._set_error("找不到更新清单（404），可能还没有发布新版本", "check")
-            elif not self._try_next_check_url():
-                self._set_error(f"检查更新失败，请检查网络后重试：{error_string}", "check")
-            return
-        try:
-            info = parse_manifest(payload)
-        except UpdateError as exc:
-            if not self._try_next_check_url():
-                self._set_error(str(exc), "check")
-            return
+    def _on_check_ok(self, index: int, info: UpdateInfo) -> None:
+        self._check_index = index
         if is_newer_version(info.version, self.current_version):
             self.info = info
             self._show_available(info)
@@ -367,11 +469,10 @@ class UpdateDialog(QDialog):
                 self.start_check()
 
     def _on_secondary(self) -> None:
-        if self.state == "downloading" and self._reply is not None:
-            self._cancel_requested = True
+        if self.state == "downloading":
             self.secondary_button.setEnabled(False)
             self.status_label.setText("正在取消下载…")
-            self._reply.abort()
+            self._cancel_event.set()
             return
         self.reject()
 
@@ -383,7 +484,7 @@ class UpdateDialog(QDialog):
         self.version_dir = self.updates_root / f"v{info.version}"
         try:
             self.version_dir.mkdir(parents=True, exist_ok=True)
-            name = Path(QUrl(info.url).path()).name or f"LuluDesktopPet-{info.version}.zip"
+            name = Path(urllib.parse.urlparse(info.url).path).name or f"LuluDesktopPet-{info.version}.zip"
             if not name.lower().endswith(".zip"):
                 name += ".zip"
             final_path = self.version_dir / name
@@ -396,13 +497,13 @@ class UpdateDialog(QDialog):
             self._set_error(f"无法创建更新文件：{exc}", "download")
             return
 
-        self._download_final_path = final_path
-        self._download_part_path = part_path
-        self._download_urls = mirror_urls(info.url) or [info.url]
+        urls = mirror_urls(info.url) or [info.url]
+        self._download_urls = urls
         self._download_index = 0
         self._retry_action = "download"
-        self._cancel_requested = False
-        self._timed_out = False
+        self._download_done = 0
+        self._download_total = info.size
+        self.staged_dir = None
         self.state = "downloading"
         self.notes_label.hide()
         self.primary_button.hide()
@@ -410,209 +511,47 @@ class UpdateDialog(QDialog):
         self.secondary_button.setEnabled(True)
         self.progress_bar.setRange(0, 0)
         self.progress_bar.show()
-        self._begin_download_request()
+        self.status_label.setText(f"正在下载更新 v{info.version}…")
 
-    def _begin_download_request(self) -> None:
-        info = self.info
-        if info is None or self._download_part_path is None:
-            return
-        self._close_download_file()
-        try:
-            if self._download_part_path.exists():
-                self._download_part_path.unlink()
-            self._download_file = self._download_part_path.open("wb")
-        except OSError as exc:
-            self._cleanup_partial()
-            self._set_error(f"无法创建更新文件：{exc}", "download")
-            return
-        self._download_hasher = hashlib.sha256()
-        self._download_done = 0
-        self._download_total = info.size
-        self._timed_out = False
-        self.progress_bar.setRange(0, 0)
-        if self._download_index > 0:
-            self.status_label.setText(f"主线路下载失败，正在尝试备用线路下载 v{info.version}…")
-        else:
-            self.status_label.setText(f"正在下载更新 v{info.version}…")
+        token, cancelled = self._next_token()
+        threading.Thread(
+            target=self._download_worker,
+            args=(token, cancelled, info, self.version_dir, urls),
+            daemon=True,
+        ).start()
 
-        url = self._download_urls[self._download_index]
-        request = QNetworkRequest(QUrl(url))
-        request.setHeader(QNetworkRequest.KnownHeaders.UserAgentHeader, USER_AGENT)
-        request.setAttribute(
-            QNetworkRequest.Attribute.RedirectPolicyAttribute,
-            QNetworkRequest.RedirectPolicy.NoLessSafeRedirectPolicy,
-        )
-        request.setTransferTimeout(600000)
-        reply = self._manager.get(request)
-        self._reply = reply
-        reply.downloadProgress.connect(lambda received, total, r=reply: self._on_download_progress(r, received, total))
-        reply.readyRead.connect(lambda r=reply: self._on_download_ready(r))
-        reply.finished.connect(lambda r=reply: self._on_download_finished(r))
-        self._download_timer.start(601000)
-
-    def _try_next_download_url(self) -> bool:
-        if self.state != "downloading" or self._download_index + 1 >= len(self._download_urls):
-            return False
-        self._download_index += 1
-        self._close_download_file()
-        if self._download_part_path is not None:
-            try:
-                self._download_part_path.unlink(missing_ok=True)
-            except OSError:
-                pass
-        self._begin_download_request()
-        return True
-
-    def _on_download_timeout(self) -> None:
-        if self._reply is None:
-            return
-        self._timed_out = True
-        self._reply.abort()
-
-    def _on_download_progress(self, reply: QNetworkReply, received: int, total: int) -> None:
-        if reply is not self._reply:
-            return
-        total = total if total > 0 else self.info.size if self.info else 0
-        self._update_download_ui(received, total)
-
-    def _on_download_ready(self, reply: QNetworkReply) -> None:
-        if reply is not self._reply or self._download_file is None or self._download_hasher is None:
-            return
-        chunk = bytes(reply.readAll())
-        if chunk:
-            self._download_file.write(chunk)
-            self._download_hasher.update(chunk)
-            self._download_done += len(chunk)
-
-    def _update_download_ui(self, received: int, total: int) -> None:
+    def _on_download_progress(self, received: int, total: int) -> None:
+        self._download_done = received
+        total = total if total > 0 else (self.info.size if self.info else 0)
         if total > 0:
+            self._download_total = total
             self.progress_bar.setRange(0, 1000)
             self.progress_bar.setValue(max(0, min(1000, int(received * 1000 / total))))
             percent = max(0, min(100, int(received * 100 / total)))
             version = self.info.version if self.info else ""
+            prefix = "主线路下载失败，正在尝试备用线路下载" if self._download_index > 0 else "正在下载更新"
             self.status_label.setText(
-                f"正在下载更新 v{version}… {percent}%（{_format_bytes(received)} / {_format_bytes(total)}）"
+                f"{prefix} v{version}… {percent}%（{_format_bytes(received)} / {_format_bytes(total)}）"
             )
         else:
             self.progress_bar.setRange(0, 0)
 
-    def _close_download_file(self) -> None:
-        if self._download_file is not None:
-            try:
-                self._download_file.close()
-            except OSError:
-                pass
-            self._download_file = None
-
-    def _cleanup_partial(self) -> None:
-        self._close_download_file()
-        if self._download_part_path is not None:
-            try:
-                self._download_part_path.unlink(missing_ok=True)
-            except OSError:
-                pass
-        self._download_part_path = None
-
-    def _on_download_finished(self, reply: QNetworkReply) -> None:
-        if reply is not self._reply:
-            reply.deleteLater()
-            return
-        self._reply = None
-        self._download_timer.stop()
-        error = reply.error()
-        error_string = reply.errorString()
-        if error == QNetworkReply.NetworkError.NoError and self._download_file is not None:
-            chunk = bytes(reply.readAll())
-            if chunk and self._download_hasher is not None:
-                self._download_file.write(chunk)
-                self._download_hasher.update(chunk)
-                self._download_done += len(chunk)
-        self._close_download_file()
-        reply.deleteLater()
-
-        if self._closing:
-            self._cleanup_partial()
-            return
-        if self._cancel_requested:
-            self._cancel_requested = False
-            self._cleanup_partial()
-            self.secondary_button.setEnabled(True)
-            self.state = "available"
-            self.status_label.setText("已取消下载，可随时重新更新")
-            self.primary_button.setText("立即更新")
-            self.primary_button.show()
-            self.secondary_button.setText("稍后")
-            self.progress_bar.hide()
-            return
-        if self._timed_out:
-            if not self._try_next_download_url():
-                self._cleanup_partial()
-                self._set_error("下载更新超时，请检查网络后重试", "download")
-            return
-        if error != QNetworkReply.NetworkError.NoError:
-            if not self._try_next_download_url():
-                self._cleanup_partial()
-                self._set_error(f"下载更新失败，请检查网络后重试：{error_string}", "download")
-            return
-
-        info = self.info
-        if info is None or self._download_final_path is None or self._download_part_path is None:
-            self._cleanup_partial()
-            self._set_error("下载状态异常，请重试", "check")
-            return
-        if self._download_total > 0 and self._download_done != info.size:
-            if not self._try_next_download_url():
-                self._cleanup_partial()
-                self._set_error("更新包大小不一致，请重试", "download")
-            return
-        digest = self._download_hasher.hexdigest() if self._download_hasher is not None else ""
-        if digest.lower() != info.sha256.lower():
-            if not self._try_next_download_url():
-                self._cleanup_partial()
-                self._set_error("更新包校验失败（SHA256 不一致），请重试", "download")
-            return
-        part_path = self._download_part_path
-        final_path = self._download_final_path
-        self._download_part_path = None
-        self._download_final_path = None
-        try:
-            part_path.replace(final_path)
-        except OSError as exc:
-            self._cleanup_partial()
-            self._set_error(f"保存更新包失败：{exc}", "download")
-            return
-
-        self.status_label.setText("正在解压并校验更新…")
-        self.progress_bar.setRange(0, 1000)
-        self.progress_bar.setValue(1000)
-        QApplication.processEvents()
-        try:
-            staged = extract_update(final_path, self.version_dir / "extracted")
-        except UpdateError as exc:
-            self._set_error(str(exc), "download")
-            return
-        self.staged_dir = staged
-        self.state = "ready"
-        self.status_label.setText("更新已准备好，正在重启并安装…")
-        self.accept()
+    def _on_download_cancelled(self) -> None:
+        self.state = "available"
+        self.secondary_button.setEnabled(True)
+        self.status_label.setText("已取消下载，可随时重新更新")
+        self.primary_button.setText("立即更新")
+        self.primary_button.show()
+        self.secondary_button.setText("稍后")
+        self.progress_bar.hide()
+        self._download_done = 0
 
     # ---------- 关闭/清理 ----------
-    def _abort_reply(self) -> None:
-        reply = self._reply
-        self._reply = None
-        self._check_timer.stop()
-        self._download_timer.stop()
-        if reply is not None:
-            try:
-                reply.abort()
-            except RuntimeError:
-                pass
-            reply.deleteLater()
-
     def reject(self) -> None:  # noqa: D401 - Qt override
         self._closing = True
-        self._abort_reply()
-        self._cleanup_partial()
+        self._token += 1
+        self._cancel_event.set()
+        self._poll_timer.stop()
         super().reject()
 
     def closeEvent(self, event):  # noqa: N802 - Qt override
