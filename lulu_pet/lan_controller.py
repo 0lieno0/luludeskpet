@@ -21,6 +21,7 @@ PEER_STATUS_TEXT = {
     "focus": "专注中",
     "rest": "休息中",
 }
+LAN_BUBBLE_DURATION_MS = 10000
 AUTO_ACCEPT_ACTIONS = frozenset({"poke", "message"})
 OUTCOME_TEXT = {
     "poke": "已戳了戳「{name}」",
@@ -76,13 +77,21 @@ class LanController(QObject):
             self._error = str(exc)
             return False
 
+    def _notify(self, text: str) -> None:
+        self.pet_window._bubble.show_message(
+            text,
+            self.pet_window,
+            duration_ms=LAN_BUBBLE_DURATION_MS,
+            closable=True,
+        )
+
     def retry_start(self) -> None:
         if self._available:
             return
         if self._start_service():
-            self.pet_window._bubble.show_message("局域网小伙伴服务已启动", self.pet_window)
+            self._notify("局域网小伙伴服务已启动")
         else:
-            self.pet_window._bubble.show_message("局域网启动失败，请检查网络或防火墙", self.pet_window)
+            self._notify("局域网启动失败，请检查网络或防火墙")
 
     def _current_status(self) -> str:
         if getattr(self.pet_window, "focus_mode_active", False):
@@ -152,12 +161,12 @@ class LanController(QObject):
     def _apply_incoming(self, request: IncomingRequest) -> None:
         name = request.peer.name
         if request.action == "poke":
-            self.pet_window._bubble.show_message(f"「{name}」戳了戳你～", self.pet_window)
+            self._notify(f"「{name}」戳了戳你～")
             self.pet_window.trigger_sticker()
         elif request.action == "message":
-            self.pet_window._bubble.show_message(f"「{name}」对你说：{request.text}", self.pet_window)
+            self._notify(f"「{name}」对你说：{request.text}")
         elif request.action == "visit":
-            self.pet_window._bubble.show_message(f"「{name}」的噜噜来串门啦～", self.pet_window)
+            self._notify(f"「{name}」的噜噜来串门啦～")
             self._spawn_guest(request.peer)
 
     def _handle_outcome(self, outcome: LanOutcome) -> None:
@@ -176,7 +185,7 @@ class LanController(QObject):
             text = "局域网服务已停止"
         else:
             text = f"「{name}」好像不在线了"
-        self.pet_window._bubble.show_message(text, self.pet_window)
+        self._notify(text)
 
     # ------------------------------------------------------------------ guest visit
     def _spawn_guest(self, peer: LanPeer) -> None:
@@ -219,6 +228,8 @@ class LanController(QObject):
         self._send_async(peer, "poke", "")
 
     def invite_visit(self, peer: LanPeer) -> None:
+        # 出发前同步一次当前形象，串门请求会把它一起带给对方。
+        self._sync_service_character(force=True)
         self._send_async(peer, "visit", "")
 
     def send_message(self, peer: LanPeer) -> None:
@@ -258,7 +269,7 @@ class LanController(QObject):
             pass
         if self.service is not None:
             self.service.set_identity(self.identity)
-        self.pet_window._bubble.show_message(f"小伙伴以后会看到你叫「{name}」", self.pet_window)
+        self._notify(f"小伙伴以后会看到你叫「{name}」")
 
     # ------------------------------------------------------------------ menu
     def add_menu(self, menu: QMenu) -> QMenu:
@@ -284,7 +295,7 @@ class LanController(QObject):
                     message = QAction("发消息…", peer_menu)
                     message.triggered.connect(lambda checked=False, p=peer: self.send_message(p))
                     peer_menu.addAction(message)
-                    visit = QAction("请来串门", peer_menu)
+                    visit = QAction("过去串门", peer_menu)
                     visit.triggered.connect(lambda checked=False, p=peer: self.invite_visit(p))
                     peer_menu.addAction(visit)
                     lan_menu.addMenu(peer_menu)

@@ -46,6 +46,37 @@ class BubbleWidgetTests(unittest.TestCase):
             bubble.close()
             anchor.close()
 
+    def test_closable_bubble_keeps_ten_seconds_and_hides_on_close_click(self):
+        anchor = BubbleWidget()
+        bubble = BubbleWidget()
+        try:
+            anchor.resize(120, 120)
+            anchor.show()
+            bubble.show_message("「小明」对你说：晚上好呀", anchor, duration_ms=10000, closable=True)
+            self.assertEqual(bubble._timer.interval(), 10000)
+            self.assertTrue(bubble._timer.isActive())
+            self.assertTrue(bubble.close_button.isVisible())
+            self.assertEqual(bubble.close_button.text(), "\u00d7")
+
+            bubble.close_button.click()
+            self.assertFalse(bubble.isVisible())
+        finally:
+            bubble.close()
+            anchor.close()
+
+    def test_default_bubble_has_no_close_button(self):
+        anchor = BubbleWidget()
+        bubble = BubbleWidget()
+        try:
+            anchor.resize(120, 120)
+            anchor.show()
+            bubble.show_message("普通提示", anchor)
+            self.assertEqual(bubble._timer.interval(), 2600)
+            self.assertFalse(bubble.close_button.isVisible())
+        finally:
+            bubble.close()
+            anchor.close()
+
     def test_bubble_tail_connects_to_body_without_center_gap(self):
         bubble = BubbleWidget()
         try:

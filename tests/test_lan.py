@@ -15,10 +15,10 @@ from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
 from PySide6.QtGui import QMouseEvent
 from PySide6.QtWidgets import QApplication, QPushButton
 
-from lulu_pet.lan_controller import LanController
+from lulu_pet.lan_controller import LAN_BUBBLE_DURATION_MS, LanController
 import lulu_pet.lan_controller as lan_controller_module
 from lulu_pet.lan_dialogs import LanConsentDialog, LanMessageDialog, LanNameDialog
-from lulu_pet.lan_guest import LanGuestWindow, _resolve_guest_gif
+from lulu_pet.lan_guest import GUEST_DEFAULT_HOLD_MS, LanGuestWindow, _resolve_guest_gif
 from lulu_pet.lan_protocol import (
     DEFAULT_CHARACTER_FILE,
     LAN_MAGIC,
@@ -118,6 +118,19 @@ class LanProtocolTests(unittest.TestCase):
 
         poke = parse_request(build_request("req-12345678", "b" * 32, "小红", "poke", "ignored"))
         self.assertEqual(poke["text"], "")
+
+    def test_request_carries_and_sanitizes_character_file(self):
+        visit = parse_request(
+            build_request("req-" + "2" * 8, "b" * 32, "小红", "visit", character_file="640 (1).gif")
+        )
+        self.assertEqual(visit["character_file"], "640 (1).gif")
+
+        bad = parse_request(
+            build_request("req-" + "3" * 8, "b" * 32, "小红", "visit", character_file="../evil.gif")
+        )
+        self.assertEqual(bad["character_file"], DEFAULT_CHARACTER_FILE)
+        missing = parse_request(build_request("req-" + "4" * 8, "b" * 32, "小红", "visit"))
+        self.assertEqual(missing["character_file"], DEFAULT_CHARACTER_FILE)
 
     def test_response_round_trip(self):
         request_id = "req-" + "1" * 8
@@ -276,6 +289,24 @@ class LanServiceLoopbackTests(unittest.TestCase):
         self.assertEqual(alpha.send_request(peer_beta, "poke"), (False, "rate_limited"))
         self.assertTrue(beta.events.empty())
 
+    def test_visit_request_carries_sender_current_character(self):
+        alpha, beta = self._start_pair()
+        peer_beta = alpha.peers()[0]
+        alpha.beacon_targets = []
+        alpha.set_character_file("lulu_transparent_01.gif")
+        result: list[tuple[bool, str]] = []
+        thread = threading.Thread(
+            target=lambda: result.append(alpha.send_request(peer_beta, "visit"))
+        )
+        thread.start()
+        kind, event = beta.events.get(timeout=3.0)
+        self.assertEqual(kind, "incoming")
+        self.assertEqual(event.action, "visit")
+        self.assertEqual(event.peer.character_file, "lulu_transparent_01.gif")
+        beta.respond(event.request_id, True)
+        thread.join(timeout=3.0)
+        self.assertEqual(result, [(True, "accepted")])
+
     def test_unreachable_peer_returns_error(self):
         alpha = self._service("阿噜")
         alpha.start()
@@ -381,6 +412,8 @@ class LanControllerTests(unittest.TestCase):
         self.assertIn("戳了戳你", self.window._bubble.label.text())
         self.assertTrue(self.window._sticker_active)
         self.assertLess(self.window._bubble.y(), self.window.y())
+        self.assertEqual(self.window._bubble._timer.interval(), LAN_BUBBLE_DURATION_MS)
+        self.assertTrue(self.window._bubble.close_button.isVisible())
 
     def test_message_is_auto_accepted_without_consent_dialog(self):
         calls = self._ask_returning(False)
@@ -391,6 +424,13 @@ class LanControllerTests(unittest.TestCase):
         self.assertEqual(self.fake.responded, [("req-22222222", True, "accepted")])
         self.assertIn("你好", self.window._bubble.label.text())
         self.assertLess(self.window._bubble.y(), self.window.y())
+        bubble = self.window._bubble
+        self.assertEqual(LAN_BUBBLE_DURATION_MS, 10000)
+        self.assertEqual(bubble._timer.interval(), 10000)
+        self.assertTrue(bubble._timer.isActive())
+        self.assertTrue(bubble.close_button.isVisible())
+        bubble.close_button.click()
+        self.assertFalse(bubble.isVisible())
 
     def test_message_with_text_shows_sender_and_content(self):
         calls = self._ask_returning(False)
@@ -407,12 +447,12 @@ class LanControllerTests(unittest.TestCase):
 
         self.assertEqual(calls, [("小红", "visit", "")])
         self.assertEqual(self.fake.responded, [("req-44444444", True, "accepted")])
-
-        self.assertEqual(self.fake.responded, [("req-44444444", True, "accepted")])
         self.assertEqual(len(self.lan._guests), 1)
         guest = self.lan._guests[0]
         self.assertTrue(guest.isVisible())
         self.assertEqual(guest.peer_name, "小红")
+        self.assertEqual(guest.target_character_file, "640 (1).gif")
+        self.assertEqual(guest.current_character_file, DEFAULT_CHARACTER_FILE)
         guest.close()
         self.app.processEvents()
         self.assertEqual(self.lan._guests, [])
@@ -492,10 +532,11 @@ class LanControllerTests(unittest.TestCase):
         self.assertTrue(any(text.startswith("我的昵称：") for text in texts))
 
         red_menu = submenu_by_text(lan_menu, "小红（在线）")
-        self.assertEqual(action_texts(red_menu), ["戳一戳", "发消息…", "请来串门"])
-        next(action for action in red_menu.actions() if action.text() == "请来串门").trigger()
+        self.assertEqual(action_texts(red_menu), ["戳一戳", "发消息…", "过去串门"])
+        next(action for action in red_menu.actions() if action.text() == "过去串门").trigger()
         self.assertTrue(wait_until(lambda: self.fake.sent, timeout=2.0))
         self.assertEqual(self.fake.sent[0][1], "visit")
+        self.assertEqual(self.fake.character, self.window._character_assets["body"].name)
 
     def test_empty_peer_list_shows_hint(self):
         menu = self.window.context_menu()
@@ -644,6 +685,33 @@ class LanDialogAndGuestTests(unittest.TestCase):
         guest.close()
         self.app.processEvents()
         self.assertEqual(finished, [True])
+
+    def test_guest_shows_126_for_two_seconds_then_switches_to_sender_character(self):
+        self.assertEqual(GUEST_DEFAULT_HOLD_MS, 2000)
+        guest = LanGuestWindow("小明", "640 (1).gif", duration_ms=10 ** 6)
+        try:
+            self.assertEqual(guest.current_character_file, DEFAULT_CHARACTER_FILE)
+            self.assertEqual(guest.target_character_file, "640 (1).gif")
+            self.assertEqual(guest._switch_timer.interval(), 2000)
+            guest.show()
+            self.app.processEvents()
+            self.assertEqual(guest.current_character_file, DEFAULT_CHARACTER_FILE)
+        finally:
+            guest.close()
+            self.app.processEvents()
+
+        fast = LanGuestWindow("小明", "640 (1).gif", duration_ms=10 ** 6, default_hold_ms=60)
+        try:
+            self.assertEqual(fast.current_character_file, DEFAULT_CHARACTER_FILE)
+            fast.show()
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline and fast.current_character_file != "640 (1).gif":
+                self.app.processEvents()
+                time.sleep(0.02)
+            self.assertEqual(fast.current_character_file, "640 (1).gif")
+        finally:
+            fast.close()
+            self.app.processEvents()
 
     def test_guest_window_invalid_character_falls_back(self):
         self.assertEqual(_resolve_guest_gif("../evil.gif").name, DEFAULT_CHARACTER_FILE)

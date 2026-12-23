@@ -166,6 +166,7 @@ def build_request(
     name: str,
     action: str,
     text: str = "",
+    character_file: str = "",
 ) -> dict[str, Any]:
     return {
         "magic": LAN_MAGIC,
@@ -174,6 +175,7 @@ def build_request(
         "request_id": request_id,
         "peer_id": peer_id,
         "name": clean_name(name),
+        "character_file": clean_character_file(character_file) or DEFAULT_CHARACTER_FILE,
         "action": clean_action(action),
         "text": clean_text(text) if action == "message" else "",
     }
@@ -194,6 +196,7 @@ def parse_request(payload: Any) -> dict[str, Any] | None:
         "request_id": request_id,
         "peer_id": peer_id,
         "name": clean_name(payload.get("name")),
+        "character_file": clean_character_file(payload.get("character_file")) or DEFAULT_CHARACTER_FILE,
         "action": action,
         "text": text,
     }
