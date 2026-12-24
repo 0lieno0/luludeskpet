@@ -205,22 +205,22 @@ scripts/         素材处理和辅助脚本
 3. 打包更新助手：`.venv/Scripts/python.exe -m PyInstaller lulu-updater.spec --noconfirm --distpath dist_updater --workpath build_updater`，把 `dist_updater/LuluUpdater.exe` 放到 `LuluDesktopPet/LuluUpdater.exe`。
 4. 压缩整个 `LuluDesktopPet/` 目录为 zip（顶层必须是 `LuluDesktopPet/`，里面包含 `LuluDesktopPet.exe`、`LuluUpdater.exe` 和 `_internal/`）。
 5. 更新源已配置为 `https://github.com/0lieno0/luludeskpet/releases/latest/download/latest.json`，对应公开仓库 `0lieno0/luludeskpet`。
-6. 发布新版本（需要 `GITHUB_TOKEN`，对目标仓库有 contents: write 权限）：
+6. 发布新版本（优先用 `GITHUB_TOKEN`；未设置时自动读取本机 Git 凭证管理器里已登录的 GitHub 凭据，可先执行 `git credential-manager github login` 一次登录）：
 
 ```bash
-GITHUB_TOKEN=你的token .venv/Scripts/python.exe scripts/publish_update.py \
-  --repo 0lieno0/luludeskpet --version 1.19 \
-  --zip D:/lulu/north-cell-release/LuluDesktopPet-v1.19.zip \
+.venv/Scripts/python.exe scripts/publish_update.py \
+  --repo 0lieno0/luludeskpet --version 1.20 \
+  --zip D:/lulu/north-cell-release/LuluDesktopPet-v1.20.zip \
   --notes "更新说明" --publish
 ```
 
-脚本会在 GitHub 创建/复用 `v1.19` Release，上传 `LuluDesktopPet-v1.19.zip` 和 `latest.json`；朋友端点击 `检查更新` 即可同步。只生成 `latest.json` 不上传时去掉 `--publish` 与 token 即可。
+也可以用 `GITHUB_TOKEN=你的token` 临时覆盖。脚本会在 GitHub 创建/复用 `v1.20` Release，上传 `LuluDesktopPet-v1.20.zip` 和 `latest.json`；朋友端点击 `检查更新` 即可同步。只生成 `latest.json` 不上传时去掉 `--publish` 即可。
 
-没有 token 时也可以在 GitHub 网页手动发布：进入仓库的 Releases → 新建 `v1.19` 标签的 Release（不要勾选 prerelease）→ 上传 `LuluDesktopPet-v1.19.zip` 和 `latest.json` 两个附件 → Publish release。`releases/latest` 会自动指向这个版本。
+没有登录凭据时也可以在 GitHub 网页手动发布：进入仓库的 Releases → 新建 `v1.20` 标签的 Release（不要勾选 prerelease）→ 上传 `LuluDesktopPet-v1.20.zip` 和 `latest.json` 两个附件 → Publish release。`releases/latest` 会自动指向这个版本。
 
 ## 版本管理
 
-- 主分支固定为 `lulu`，只接受验证通过后的合并；所有更新都从 `lulu` 切出功能分支开发。目前版本号记录在 `VERSION` 文件与 Git tag 中（初始版本 `v1.00`，当前 `v1.19`）。
+- 主分支固定为 `lulu`，只接受验证通过后的合并；所有更新都从 `lulu` 切出功能分支开发。目前版本号记录在 `VERSION` 文件与 Git tag 中（初始版本 `v1.00`，当前 `v1.20`）。
 - 工作流程：
   1. 从主分支切新分支：`git switch lulu && git switch -c feat/xxx`
   2. 开发并运行测试：`QT_QPA_PLATFORM=offscreen .venv/Scripts/python.exe -m unittest discover -s tests`

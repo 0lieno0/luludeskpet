@@ -5,7 +5,8 @@
     python scripts/publish_update.py --repo OWNER/REPO --version 1.04 \
         --zip D:/path/LuluDesktopPet-v1.04.zip --notes "修复与改进" --manifest-out latest.json
 
-发布到 GitHub（需要环境变量 GITHUB_TOKEN，具备 contents:write / repo 权限）：
+发布到 GitHub（优先用环境变量 GITHUB_TOKEN；未设置时自动读取本机 Git 凭证管理器中已登录的 GitHub 凭据，
+凭据具备 contents:write 权限即可）：
     python scripts/publish_update.py --repo OWNER/REPO --version 1.04 \
         --zip D:/path/LuluDesktopPet-v1.04.zip --notes "修复与改进" --publish
 """
@@ -15,6 +16,7 @@ import argparse
 import hashlib
 import json
 import os
+import subprocess
 import sys
 import urllib.error
 import urllib.parse
@@ -138,6 +140,36 @@ def _ensure_release(repo: str, version: str, token: str, notes: str) -> dict[str
     return created
 
 
+def token_from_git_credential(host: str = "github.com") -> str:
+    """从本机 Git 凭证管理器（如 Git Credential Manager）读取该主机已登录的凭据。"""
+    try:
+        completed = subprocess.run(
+            ["git", "credential", "fill"],
+            input=f"protocol=https\nhost={host}\n\n",
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=20,
+            env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    if completed.returncode != 0:
+        return ""
+    for line in completed.stdout.splitlines():
+        if line.startswith("password="):
+            return line.split("=", 1)[1].strip()
+    return ""
+
+
+def resolve_github_token() -> str:
+    token = os.environ.get("GITHUB_TOKEN", "").strip()
+    if token:
+        return token
+    return token_from_git_credential()
+
+
 def _upload_asset(release: dict[str, Any], repo: str, asset_name: str, data: bytes, content_type: str, token: str) -> None:
     for asset in release.get("assets", []) or []:
         if asset.get("name") == asset_name:
@@ -175,7 +207,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--notes-file", default=None, help="从文本文件读取更新说明")
     parser.add_argument("--asset-name", default=None, help="GitHub Release 里的 zip 文件名（默认 LuluDesktopPet-v版本.zip）")
     parser.add_argument("--manifest-out", default="latest.json", help="本地 latest.json 输出路径")
-    parser.add_argument("--publish", action="store_true", help="上传到 GitHub Releases（需要 GITHUB_TOKEN）")
+    parser.add_argument("--publish", action="store_true", help="上传到 GitHub Releases（需要 GITHUB_TOKEN 或本机 Git 凭证管理器已登录 GitHub）")
     args = parser.parse_args(argv)
 
     notes = args.notes
@@ -189,9 +221,9 @@ def main(argv: list[str] | None = None) -> int:
     print(f"更新包：{manifest['url']}（{manifest['size']} bytes，SHA256 {manifest['sha256']}）")
 
     if args.publish:
-        token = os.environ.get("GITHUB_TOKEN", "").strip()
+        token = resolve_github_token()
         if not token:
-            print("未设置 GITHUB_TOKEN，无法发布到 GitHub Releases", file=sys.stderr)
+            print("未设置 GITHUB_TOKEN，且本机 Git 凭证管理器中没有 GitHub 登录凭据，无法发布到 GitHub Releases", file=sys.stderr)
             return 2
         publish_release(args.repo, args.version, Path(args.zip), notes, token)
         print(f"已发布到 GitHub Releases：https://github.com/{args.repo.strip('/')}/releases/tag/v{args.version.strip().lstrip('v')}")
