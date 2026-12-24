@@ -470,14 +470,14 @@ class CharacterGalleryDialog(QDialog):
         button.setIcon(QIcon(_add_button_icon()))
         button.setIconSize(QSize(THUMBNAIL_SIZE, THUMBNAIL_SIZE))
         button.setText("添加自定义")
-        button.setToolTip("从电脑里选一张 GIF / PNG / JPG / WebP 图片，添加为自定义形象")
+        button.setToolTip("从电脑里选 GIF / PNG / JPG / WebP 图片添加为自定义形象，可按住 Ctrl 一次多选（整套微信表情一次导入）")
         button.setFixedSize(CARD_WIDTH, CARD_HEIGHT)
         button.setCursor(Qt.CursorShape.PointingHandCursor)
         button.clicked.connect(self._on_add_clicked)
         return button
 
     def _subtitle_text(self) -> str:
-        text = "编号与确认图一致，点击卡片即可更换形象；点右上角 ☆ 喜欢后会置顶。"
+        text = "编号与确认图一致，点击卡片即可更换形象；点右上角 ☆ 喜欢后会置顶；底部「添加自定义」可多选一次导入整套表情。"
         current_label = next(
             (entry["label"] for entry in self._entries if entry["file"] == self._current_file),
             None,
@@ -520,35 +520,66 @@ class CharacterGalleryDialog(QDialog):
             bar.setValue(0)
 
     def _on_add_clicked(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(
+        paths, _ = QFileDialog.getOpenFileNames(
             self,
-            "添加自定义形象",
+            "添加自定义形象（可多选，整套表情一次导入）",
             str(Path.home()),
             "图片 (*.gif *.png *.jpg *.jpeg *.webp)",
         )
-        if path:
-            self.add_custom_character(Path(path))
+        if paths:
+            self.add_custom_characters([Path(path) for path in paths])
 
     def add_custom_character(self, source: Path) -> Path | None:
         """把用户选择的图片复制到自定义目录，刷新图库并立即应用。"""
-        source = Path(source)
+        added = self.add_custom_characters([Path(source)])
+        return added[0] if added else None
+
+    def add_custom_characters(self, sources: list[Path]) -> list[Path]:
+        """批量导入（整套微信表情一次选完）：逐个校验复制，最后统一刷新并应用第一张。"""
+        reserved = {entry["file"] for entry in self._entries if not entry.get("custom")}
+        reserved_lower = {name.lower() for name in reserved}
+        added: list[Path] = []
+        errors: list[str] = []
+        for source in sources:
+            error, target = self._copy_custom_character(Path(source), reserved, reserved_lower)
+            if error:
+                errors.append(error)
+            elif target is not None:
+                added.append(target)
+        if errors:
+            if len(errors) == 1:
+                message = errors[0]
+            else:
+                message = f"有 {len(errors)} 个文件没能添加：\n" + "\n".join(errors[:5])
+                if len(errors) > 5:
+                    message += f"\n…等 {len(errors)} 个"
+            QMessageBox.warning(self, "添加自定义形象", message)
+        if added:
+            builtin = [entry for entry in self._entries if not entry.get("custom")]
+            self._entries = builtin + load_custom_character_entries(self._custom_dir, reserved)
+            self._rebuild_grid()
+            self._choose(added[0])
+            self._reveal_current_character()
+        return added
+
+    def _copy_custom_character(
+        self,
+        source: Path,
+        reserved: set[str],
+        reserved_lower: set[str],
+    ) -> tuple[str, Path | None]:
+        """校验并复制单个自定义形象，返回 (错误消息, 目标路径)。"""
         if not source.is_file() or not is_supported_character_file(source.name):
-            QMessageBox.warning(self, "添加自定义形象", "请选择 GIF、PNG、JPG 或 WebP 图片。")
-            return None
+            return "请选择 GIF、PNG、JPG 或 WebP 图片。", None
         try:
             if source.stat().st_size > MAX_CUSTOM_CHARACTER_BYTES:
-                QMessageBox.warning(self, "添加自定义形象", "图片太大了（最大 25 MB），换一张小一点的吧。")
-                return None
+                return "图片太大了（最大 25 MB），换一张小一点的吧。", None
         except OSError:
-            QMessageBox.warning(self, "添加自定义形象", "读不到这个文件，换一张试试。")
-            return None
+            return "读不到这个文件，换一张试试。", None
         reader = QImageReader(str(source))
         reader.setAutoTransform(True)
         if not reader.canRead():
-            QMessageBox.warning(self, "添加自定义形象", "这个图片无法读取，换一张试试。")
-            return None
-        reserved = {entry["file"] for entry in self._entries if not entry.get("custom")}
-        reserved_lower = {name.lower() for name in reserved}
+            return "这个图片无法读取，换一张试试。", None
         try:
             self._custom_dir.mkdir(parents=True, exist_ok=True)
             if source.parent.resolve() == self._custom_dir.resolve() and source.name.lower() not in reserved_lower:
@@ -557,14 +588,8 @@ class CharacterGalleryDialog(QDialog):
                 target = _unique_custom_path(self._custom_dir, source.name, reserved)
                 shutil.copy2(source, target)
         except OSError as exc:
-            QMessageBox.warning(self, "添加自定义形象", f"保存自定义形象失败：{exc}")
-            return None
-        builtin = [entry for entry in self._entries if not entry.get("custom")]
-        self._entries = builtin + load_custom_character_entries(self._custom_dir, reserved)
-        self._rebuild_grid()
-        self._choose(target)
-        self._reveal_current_character()
-        return target
+            return f"保存自定义形象失败：{exc}", None
+        return "", target
 
     def _reveal_current_character(self) -> None:
         button = self._current_button
