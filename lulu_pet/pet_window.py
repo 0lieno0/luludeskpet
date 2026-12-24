@@ -8,7 +8,7 @@ from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QPoint, QRect, Qt, QTimer
+from PySide6.QtCore import QBuffer, QByteArray, QPoint, QRect, Qt, QTimer
 from PySide6.QtGui import QAction, QActionGroup, QBitmap, QColor, QImage, QMovie, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QApplication, QDialog, QMenu, QMessageBox, QWidget
 
@@ -808,18 +808,44 @@ class PetWindow(QWidget):
             return "lifted"
         return "body"
 
-    def _load_character(self, path: Path) -> None:
-        if self._movie:
-            self._movie.stop()
+    def _movie_from_file(self, path: Path) -> QMovie | None:
+        """把 GIF 读入内存再交给 QMovie 播放，播放期间不占用文件句柄。
+
+        Windows 上 QMovie 直接用文件路径会一直锁住 GIF，导致删除正在显示/刚显示过的
+        自定义形象时报 WinError 32；改为 QBuffer 播放后可以随时删除文件。
+        """
+        try:
+            data = QByteArray(Path(path).read_bytes())
+        except OSError:
+            return None
+        movie = QMovie(self)
+        buffer = QBuffer(movie)
+        buffer.setData(data)
+        if not buffer.open(QBuffer.OpenModeFlag.ReadOnly):
+            movie.deleteLater()
+            return None
+        movie.setDevice(buffer)
+        return movie
+
+    def _release_character_movie(self) -> None:
+        movie = self._movie
         self._movie = None
+        if movie is not None:
+            movie.stop()
+            movie.deleteLater()
+
+    def _load_character(self, path: Path) -> None:
+        self._release_character_movie()
         self._pixmap = QPixmap()
-        movie = QMovie(str(path))
-        if movie.isValid():
+        movie = self._movie_from_file(path)
+        if movie is not None and movie.isValid():
             movie.frameChanged.connect(lambda _: self._set_character_frame(movie))
             self._movie = movie
             movie.start()
             self._set_character_frame(movie)
             return
+        if movie is not None:
+            movie.deleteLater()
         pixmap = QPixmap(str(path))
         if not pixmap.isNull():
             self._pixmap = pixmap
@@ -878,8 +904,8 @@ class PetWindow(QWidget):
         self._clear_sticker()
         self._last_sticker_path = path
         self._sticker_play_once = play_once
-        movie = QMovie(str(path))
-        if movie.isValid():
+        movie = self._movie_from_file(path)
+        if movie is not None and movie.isValid():
             movie.setCacheMode(QMovie.CacheAll)
             movie.setSpeed(STICKER_PLAYBACK_SPEED_PERCENT)
             movie.frameChanged.connect(lambda _: self._set_sticker_frame(movie))
@@ -888,6 +914,8 @@ class PetWindow(QWidget):
             movie.start()
             self._set_sticker_frame(movie)
         else:
+            if movie is not None:
+                movie.deleteLater()
             pixmap = QPixmap(str(path))
             if not pixmap.isNull():
                 self._sticker_pixmap = pixmap
@@ -944,6 +972,7 @@ class PetWindow(QWidget):
     def _clear_sticker(self) -> None:
         if self._sticker_movie:
             self._sticker_movie.stop()
+            self._sticker_movie.deleteLater()
         self._sticker_movie = None
         self._sticker_pixmap = QPixmap()
         self._sticker_active = False

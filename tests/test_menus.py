@@ -2,6 +2,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -135,6 +136,13 @@ class MenuTests(unittest.TestCase):
             window.close()
 
     def test_pet_context_menu_can_switch_character_images(self):
+        # 隔离真实用户的自定义形象目录，菜单里的数量只按内置形象计算。
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            empty_custom = Path(tmp) / "characters"
+            with mock.patch.object(pet_window_module, "user_characters_dir", return_value=empty_custom):
+                self._assert_character_switch_menu_texts()
+
+    def _assert_character_switch_menu_texts(self):
         window = PetWindow(PetController(AssetManager(None)), default_settings())
         try:
             menu = window.context_menu()
