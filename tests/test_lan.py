@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import queue
@@ -31,12 +32,15 @@ from lulu_pet.lan_protocol import (
     LAN_MAGIC,
     LAN_PROTOCOL_VERSION,
     MAX_DATAGRAM_BYTES,
+    MAX_CHARACTER_TRANSFER_BYTES,
     MAX_LINE_BYTES,
     MAX_MESSAGE_LENGTH,
     build_beacon,
     build_request,
     build_response,
     clean_character_file,
+    clean_character_sha256,
+    clean_character_size,
     clean_name,
     clean_scale_percent,
     clean_text,
@@ -156,6 +160,53 @@ class LanProtocolTests(unittest.TestCase):
 
         legacy = parse_request(build_request("req-" + "6" * 8, "b" * 32, "小红", "visit"))
         self.assertEqual(legacy["scale_percent"], 100)
+
+    def test_visit_can_carry_custom_character_transfer_metadata(self):
+        data = b"fake-gif-bytes" * 30
+        digest = hashlib.sha256(data).hexdigest()
+        parsed = parse_request(
+            build_request(
+                "req-" + "7" * 8,
+                "b" * 32,
+                "小红",
+                "visit",
+                character_file="mine.gif",
+                character_size=len(data),
+                character_sha256=digest,
+            )
+        )
+        self.assertEqual(parsed["character_size"], len(data))
+        self.assertEqual(parsed["character_sha256"], digest)
+
+        # 非串门请求不携带形象数据
+        poke = parse_request(
+            build_request(
+                "req-" + "7" * 8,
+                "b" * 32,
+                "小红",
+                "poke",
+                character_size=len(data),
+                character_sha256=digest,
+            )
+        )
+        self.assertEqual(poke["character_size"], 0)
+        self.assertEqual(poke["character_sha256"], "")
+
+        # 旧请求没有新字段时按「不带」处理
+        legacy = parse_request(build_request("req-" + "8" * 8, "b" * 32, "小红", "visit"))
+        self.assertEqual((legacy["character_size"], legacy["character_sha256"]), (0, ""))
+
+        # 非法大小或摘要会被丢弃
+        no_digest = build_request(
+            "req-" + "9" * 8, "b" * 32, "小红", "visit", character_size=10, character_sha256="bad"
+        )
+        self.assertNotIn("character_size", no_digest)
+        for bad in (0, -1, MAX_CHARACTER_TRANSFER_BYTES + 1, "big", True, 1.5, None):
+            with self.subTest(bad=bad):
+                self.assertEqual(clean_character_size(bad), 0)
+        self.assertEqual(clean_character_size(len(data)), len(data))
+        self.assertEqual(clean_character_sha256("xy"), "")
+        self.assertEqual(clean_character_sha256(digest.upper()), digest)
 
         for raw, expected in (
             (None, 100),
@@ -355,9 +406,54 @@ class LanServiceLoopbackTests(unittest.TestCase):
         self.assertEqual(event.action, "visit")
         self.assertEqual(event.peer.character_file, "lulu_transparent_01.gif")
         self.assertEqual(event.peer.character_scale_percent, 180)
+        self.assertEqual(event.character_data, b"")
         beta.respond(event.request_id, True)
         thread.join(timeout=3.0)
         self.assertEqual(result, [(True, "accepted")])
+
+    def test_visit_transfers_custom_character_bytes(self):
+        alpha, beta = self._start_pair()
+        peer_beta = alpha.peers()[0]
+        alpha.beacon_targets = []
+        alpha.set_character_file("my_lulu.gif")
+        payload = b"GIF89a" + bytes(range(256)) * 80
+        result: list[tuple[bool, str]] = []
+        thread = threading.Thread(
+            target=lambda: result.append(
+                alpha.send_request(peer_beta, "visit", character_data=payload)
+            )
+        )
+        thread.start()
+        kind, event = beta.events.get(timeout=3.0)
+        self.assertEqual(kind, "incoming")
+        self.assertEqual(event.action, "visit")
+        self.assertEqual(event.peer.character_file, "my_lulu.gif")
+        self.assertEqual(event.character_data, payload)
+        beta.respond(event.request_id, True)
+        thread.join(timeout=3.0)
+        self.assertEqual(result, [(True, "accepted")])
+
+    def test_visit_with_mismatched_character_checksum_drops_blob(self):
+        alpha, beta = self._start_pair()
+        beta.beacon_targets = []
+        payload = b"expected-custom-bytes" * 10
+        request = build_request(
+            "req-" + "9" * 8,
+            "d" * 32,
+            "小红",
+            "visit",
+            character_file="my_lulu.gif",
+            character_size=len(payload),
+            character_sha256=hashlib.sha256(payload).hexdigest(),
+        )
+        with socket.create_connection(("127.0.0.1", beta.tcp_port), timeout=2.0) as conn:
+            conn.sendall(encode_line(request))
+            conn.sendall(b"X" * len(payload))
+            kind, event = beta.events.get(timeout=3.0)
+            self.assertEqual(kind, "incoming")
+            self.assertEqual(event.action, "visit")
+            self.assertEqual(event.character_data, b"")
+            beta.respond(event.request_id, False, "rejected")
 
     def test_unreachable_peer_returns_error(self):
         alpha = self._service("阿噜")
@@ -389,6 +485,7 @@ class FakeService:
         self.peer_list = list(peers or [])
         self.responded: list[tuple[str, bool, str]] = []
         self.sent: list[tuple[str, str, str]] = []
+        self.sent_data: list[bytes | None] = []
         self.character = ""
         self.scale = 100
         self.identity = None
@@ -410,8 +507,15 @@ class FakeService:
     def respond(self, request_id: str, accepted: bool, reason: str = "") -> None:
         self.responded.append((request_id, accepted, reason))
 
-    def send_request(self, peer: LanPeer, action: str, text: str = "") -> tuple[bool, str]:
+    def send_request(
+        self,
+        peer: LanPeer,
+        action: str,
+        text: str = "",
+        character_data: bytes | None = None,
+    ) -> tuple[bool, str]:
         self.sent.append((peer.peer_id, action, text))
+        self.sent_data.append(character_data)
         return True, "accepted"
 
     def announce(self) -> None:
@@ -535,6 +639,51 @@ class LanControllerTests(unittest.TestCase):
         guest.close()
         self.app.processEvents()
         self.assertEqual(self.lan._guests, [])
+
+    def test_visit_spawns_guest_with_custom_character_bytes(self):
+        calls = self._ask_returning(True)
+        payload = b"custom-gif-bytes"
+        self.fake.events.put(
+            (
+                "incoming",
+                IncomingRequest("req-44444448", _peer(character="my_lulu.gif"), "visit", "", payload),
+            )
+        )
+        self.lan._poll()
+
+        self.assertEqual(calls, [("小红", "visit", "")])
+        self.assertEqual(len(self.lan._guests), 1)
+        guest = self.lan._guests[0]
+        self.assertEqual(guest.target_character_file, "my_lulu.gif")
+        self.assertEqual(guest._target_character_data, payload)
+        guest.close()
+        self.app.processEvents()
+        self.assertEqual(self.lan._guests, [])
+
+    def test_invite_visit_sends_custom_character_bytes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            custom = Path(tmp) / "characters"
+            custom.mkdir()
+            image = custom / "my_lulu.gif"
+            image.write_bytes(b"GIF89a-custom-character")
+            peer = _peer(character="my_lulu.gif")
+            with mock.patch.object(
+                lan_controller_module, "user_characters_dir", return_value=custom
+            ):
+                self.window._character_assets["body"] = image
+                self.lan.invite_visit(peer)
+            self.assertTrue(wait_until(lambda: self.fake.sent, timeout=2.0))
+            self.assertEqual(self.fake.sent[0], (peer.peer_id, "visit", ""))
+            self.assertEqual(self.fake.sent_data[0], b"GIF89a-custom-character")
+            self.assertEqual(self.fake.character, "my_lulu.gif")
+
+    def test_invite_visit_with_builtin_character_sends_no_bytes(self):
+        peer = _peer()
+        builtin = self.window._resolve_character_asset("qq_lulu_12.gif")
+        self.window._set_body_character(builtin, save=False)
+        self.lan.invite_visit(peer)
+        self.assertTrue(wait_until(lambda: self.fake.sent, timeout=2.0))
+        self.assertEqual(self.fake.sent_data[0], None)
 
     def test_rejected_visit_does_not_spawn_guest(self):
         calls = self._ask_returning(False)
@@ -843,6 +992,49 @@ class LanDialogAndGuestTests(unittest.TestCase):
         self.assertEqual(_resolve_guest_gif("missing.gif").name, DEFAULT_CHARACTER_FILE)
         guest = LanGuestWindow("小明", "../evil.gif", duration_ms=10 ** 6)
         guest.close()
+
+    def test_guest_plays_custom_character_bytes_without_local_file(self):
+        gif_bytes = _resolve_guest_gif("640 (1).gif").read_bytes()
+        guest = LanGuestWindow(
+            "小明",
+            "my_custom.gif",
+            duration_ms=10 ** 6,
+            default_hold_ms=40,
+            character_data=gif_bytes,
+        )
+        try:
+            self.assertEqual(guest.current_character_file, DEFAULT_CHARACTER_FILE)
+            self.assertEqual(guest.target_character_file, "my_custom.gif")
+            guest.show()
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline and guest.current_character_file != "my_custom.gif":
+                self.app.processEvents()
+                time.sleep(0.02)
+            self.assertEqual(guest.current_character_file, "my_custom.gif")
+            self.assertIsNotNone(guest._movie)
+            self.assertTrue(guest._movie.isValid())
+        finally:
+            guest.close()
+            self.app.processEvents()
+
+    def test_guest_with_invalid_custom_bytes_falls_back_to_default(self):
+        guest = LanGuestWindow(
+            "小明",
+            "my_custom.gif",
+            duration_ms=10 ** 6,
+            default_hold_ms=30,
+            character_data=b"not-an-image",
+        )
+        try:
+            guest.show()
+            deadline = time.monotonic() + 0.25
+            while time.monotonic() < deadline:
+                self.app.processEvents()
+                time.sleep(0.02)
+            self.assertEqual(guest.current_character_file, DEFAULT_CHARACTER_FILE)
+        finally:
+            guest.close()
+            self.app.processEvents()
 
     def test_guest_window_leaves_after_duration(self):
         from PySide6.QtCore import QEventLoop, QTimer

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import queue
 import threading
+from pathlib import Path
 
 from PySide6.QtCore import QObject, QTimer
 from PySide6.QtGui import QAction
@@ -10,10 +11,11 @@ from PySide6.QtWidgets import QMenu
 
 from .lan_dialogs import LanConsentDialog, LanMessageDialog, LanNameDialog
 from .lan_guest import LanGuestWindow
-from .lan_protocol import clean_name
+from .lan_protocol import MAX_CHARACTER_TRANSFER_BYTES, clean_name
 from .lan_service import IncomingRequest, LanOutcome, LanPeer, LanService
 from .lan_store import LanIdentity, LanStore
 from .menu_style import apply_lulu_menu_style
+from .paths import user_characters_dir
 
 
 PEER_STATUS_TEXT = {
@@ -113,6 +115,22 @@ class LanController(QObject):
         except (AttributeError, TypeError, ValueError):
             return 100
 
+    def _current_character_payload(self) -> bytes | None:
+        """当前形象是自定义图片时读出字节，让串门时对方也能看到；内置形象不带。"""
+        try:
+            path = Path(self.pet_window._character_assets["body"])
+        except (AttributeError, KeyError, TypeError):
+            return None
+        try:
+            resolved = path.resolve()
+            if not resolved.is_file() or not resolved.is_relative_to(user_characters_dir().resolve()):
+                return None
+            if resolved.stat().st_size > MAX_CHARACTER_TRANSFER_BYTES:
+                return None
+            return resolved.read_bytes()
+        except OSError:
+            return None
+
     def _sync_service_character(self, force: bool = False) -> None:
         if self.service is None:
             return
@@ -182,7 +200,7 @@ class LanController(QObject):
             self._notify(f"「{name}」对你说：{request.text}")
         elif request.action == "visit":
             self._notify(f"「{name}」的噜噜来串门啦～")
-            self._spawn_guest(request.peer)
+            self._spawn_guest(request.peer, request.character_data)
 
     def _handle_outcome(self, outcome: LanOutcome) -> None:
         name = outcome.peer_name
@@ -203,13 +221,14 @@ class LanController(QObject):
         self._notify(text)
 
     # ------------------------------------------------------------------ guest visit
-    def _spawn_guest(self, peer: LanPeer) -> None:
+    def _spawn_guest(self, peer: LanPeer, character_data: bytes = b"") -> None:
         side = "left" if len(self._guests) % 2 == 0 else "right"
         guest = LanGuestWindow(
             peer.name,
             peer.character_file,
             start_side=side,
             scale_percent=peer.character_scale_percent,
+            character_data=character_data,
         )
         guest.visitFinished.connect(lambda g=guest: self._release_guest(g))
         self._guests.append(guest)
@@ -248,23 +267,25 @@ class LanController(QObject):
         self._send_async(peer, "poke", "")
 
     def invite_visit(self, peer: LanPeer) -> None:
-        # 出发前同步一次当前形象，串门请求会把它一起带给对方。
+        # 出发前同步一次当前形象；自定义形象把图片字节一起带给对方。
         self._sync_service_character(force=True)
-        self._send_async(peer, "visit", "")
+        self._send_async(peer, "visit", "", character_data=self._current_character_payload())
 
     def send_message(self, peer: LanPeer) -> None:
         text = LanMessageDialog.get_text(peer.name, self.pet_window)
         if text:
             self._send_async(peer, "message", text)
 
-    def _send_async(self, peer: LanPeer, action: str, text: str) -> None:
+    def _send_async(self, peer: LanPeer, action: str, text: str, character_data: bytes | None = None) -> None:
         if self.service is None:
             return
         service = self.service
 
         def worker() -> None:
             try:
-                accepted, reason = service.send_request(peer, action, text)
+                accepted, reason = service.send_request(
+                    peer, action, text, character_data=character_data
+                )
             except Exception:  # noqa: BLE001
                 accepted, reason = False, "unreachable"
             outcome = LanOutcome(
