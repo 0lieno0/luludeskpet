@@ -51,3 +51,13 @@ def updates_dir() -> Path:
 def user_lan_store_path() -> Path:
     """LAN identity file sits next to settings so upgrades keep the same peer id."""
     return user_data_dir() / "lan.json"
+
+
+def user_characters_dir() -> Path:
+    """用户自行添加的自定义形象目录，放在用户数据目录下，升级覆盖程序不会丢。"""
+    return user_data_dir() / "characters"
+
+
+def user_favorites_path() -> Path:
+    """收藏（置顶）的形象列表，同样放在用户数据目录下。"""
+    return user_data_dir() / "character_favorites.json"

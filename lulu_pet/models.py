@@ -7,6 +7,20 @@ from pathlib import Path
 CHARACTER_SCALE_MIN_PERCENT = 50
 CHARACTER_SCALE_MAX_PERCENT = 500
 DEFAULT_CHARACTER_SCALE_PERCENT = 100
+# 内置形象与用户自定义形象允许的图片格式。
+CHARACTER_FILE_EXTENSIONS = (".gif", ".png", ".jpg", ".jpeg", ".webp")
+
+
+def is_supported_character_file(value: object) -> bool:
+    """合法形象文件名：只能是文件名本身（不含路径）且为受支持的图片扩展名。"""
+    if not isinstance(value, str):
+        return False
+    name = value.strip()
+    if not name or len(name) > 120 or "/" in name or "\\" in name or ".." in name:
+        return False
+    if Path(name).name != name:
+        return False
+    return name.lower().endswith(CHARACTER_FILE_EXTENSIONS)
 
 
 def clamp_character_scale_percent(value: object) -> int:

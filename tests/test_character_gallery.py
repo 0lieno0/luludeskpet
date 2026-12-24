@@ -1,16 +1,35 @@
+import json
 import os
+import tempfile
 import unittest
+from pathlib import Path
+from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor, QImage
 from PySide6.QtWidgets import QApplication, QDialog, QToolButton
 
 from lulu_pet.assets import AssetManager
-from lulu_pet.character_gallery import CharacterGalleryDialog, load_character_entries
+from lulu_pet.character_gallery import (
+    CARD_WIDTH,
+    CARD_HEIGHT,
+    CharacterGalleryDialog,
+    load_character_entries,
+    load_custom_character_entries,
+)
 from lulu_pet.controller import PetController
 from lulu_pet.pet_window import PetWindow
 from lulu_pet.paths import resource_path
 from tests.test_menus import default_settings, submenu_by_text
+
+
+def write_test_image(path: Path, color: str = "#FF8800", size: int = 32) -> Path:
+    image = QImage(size, size, QImage.Format.Format_ARGB32)
+    image.fill(QColor(color))
+    assert image.save(str(path))
+    return path
 
 
 class CharacterGalleryTests(unittest.TestCase):
@@ -108,7 +127,7 @@ class CharacterGalleryTests(unittest.TestCase):
         class StubDialog(QObject):
             characterChosen = Signal(str)
 
-            def __init__(self, entries, current_file=None, parent=None):
+            def __init__(self, entries, current_file=None, parent=None, *, custom_dir=None):
                 super().__init__()
                 calls.append(current_file)
                 self.selected_character = None
@@ -140,6 +159,209 @@ class CharacterGalleryTests(unittest.TestCase):
             pet_window_module.CharacterGalleryDialog = original_dialog
             self.assertIs(pet_window_module.CharacterGalleryDialog, original_dialog)
             window.close()
+
+class CustomCharacterGalleryTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+        cls.gifs_dir = resource_path("assets", "lulu_transparent_gifs")
+
+    def make_dialog(self, custom_dir, favorites_path, entries=None, current_file="qq_lulu_12.gif"):
+        if entries is None:
+            entries = load_character_entries(self.gifs_dir, custom_dir)
+        return CharacterGalleryDialog(
+            entries,
+            current_file=current_file,
+            custom_dir=custom_dir,
+            favorites_path=favorites_path,
+        )
+
+    def favorite_button_for(self, dialog, file_name):
+        return next(
+            button
+            for button in dialog.findChildren(QToolButton)
+            if button.objectName() == "favoriteButton" and button.property("favoriteFor") == file_name
+        )
+
+    def test_custom_entries_appended_bottom_and_add_card_last(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            custom = Path(tmp) / "characters"
+            custom.mkdir()
+            favorites = Path(tmp) / "favorites.json"
+            write_test_image(custom / "first.png", "#FF8800")
+            write_test_image(custom / "second.png", "#00AAFF")
+            entries = load_character_entries(self.gifs_dir, custom)
+
+            self.assertEqual(len(entries), 140)
+            self.assertEqual([entry["label"] for entry in entries[-2:]], ["自定义1", "自定义2"])
+            self.assertTrue(all(entry.get("custom") for entry in entries[-2:]))
+            self.assertFalse(any(entry.get("custom") for entry in entries[:-2]))
+            self.assertEqual(
+                [entry["file"] for entry in load_custom_character_entries(custom)],
+                ["first.png", "second.png"],
+            )
+
+            dialog = self.make_dialog(custom, favorites, entries)
+            try:
+                self.assertEqual(dialog._buttons[-1].property("characterFile"), "second.png")
+                add_buttons = [
+                    button for button in dialog.findChildren(QToolButton) if button.property("galleryAdd")
+                ]
+                self.assertEqual(len(add_buttons), 1)
+                self.assertEqual(add_buttons[0].text(), "添加自定义")
+                self.assertEqual(dialog._grid.count(), 141)
+                self.assertIs(dialog._grid.itemAt(dialog._grid.count() - 1).widget(), add_buttons[0])
+                self.assertIn("共 140 个", dialog._title.text())
+            finally:
+                dialog.close()
+
+    def test_add_custom_character_copies_refreshes_and_applies(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            custom = Path(tmp) / "characters"
+            favorites = Path(tmp) / "favorites.json"
+            source = write_test_image(Path(tmp) / "my_lulu.png")
+            dialog = self.make_dialog(custom, favorites, load_character_entries(self.gifs_dir, custom))
+            chosen = []
+            dialog.characterChosen.connect(chosen.append)
+            try:
+                target = dialog.add_custom_character(source)
+                self.assertEqual(target, custom / "my_lulu.png")
+                self.assertTrue(target.is_file())
+                self.assertEqual(target.read_bytes(), source.read_bytes())
+                self.assertEqual(len(dialog._entries), 139)
+                self.assertEqual(dialog._entries[-1]["label"], "自定义1")
+                self.assertTrue(dialog._entries[-1]["custom"])
+                self.assertEqual(dialog.selected_character, target)
+                self.assertEqual(chosen, [str(target)])
+                self.assertIn("共 139 个", dialog._title.text())
+                current = next(
+                    button for button in dialog._buttons if button.property("characterFile") == "my_lulu.png"
+                )
+                self.assertTrue(current.property("current"))
+                self.assertTrue(current.property("custom"))
+                self.assertIn("当前主形象：自定义1", dialog._subtitle.text())
+
+                # 重复添加同名文件不覆盖，自动加序号
+                second = dialog.add_custom_character(source)
+                self.assertEqual(second, custom / "my_lulu_2.png")
+                self.assertEqual(len(dialog._entries), 140)
+
+                # 与内置同名时自动改名，避免和内置形象混淆
+                third = dialog.add_custom_character(self.gifs_dir / "qq_lulu_12.gif")
+                self.assertEqual(third.name, "qq_lulu_12_2.gif")
+                self.assertEqual(len(dialog._entries), 141)
+
+                add_buttons = [
+                    button for button in dialog.findChildren(QToolButton) if button.property("galleryAdd")
+                ]
+                self.assertEqual(len(add_buttons), 1)
+                self.assertIs(dialog._grid.itemAt(dialog._grid.count() - 1).widget(), add_buttons[0])
+            finally:
+                dialog.close()
+
+    def test_add_custom_character_rejects_invalid_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            custom = Path(tmp) / "characters"
+            favorites = Path(tmp) / "favorites.json"
+            dialog = self.make_dialog(custom, favorites, load_character_entries(self.gifs_dir, custom))
+            try:
+                bad_ext = Path(tmp) / "note.txt"
+                bad_ext.write_text("hi", encoding="utf-8")
+                broken = Path(tmp) / "broken.png"
+                broken.write_bytes(b"not an image")
+                with mock.patch("lulu_pet.character_gallery.QMessageBox.warning") as warn:
+                    self.assertIsNone(dialog.add_custom_character(bad_ext))
+                    self.assertIsNone(dialog.add_custom_character(broken))
+                    self.assertEqual(warn.call_count, 2)
+                self.assertEqual(len(dialog._entries), 138)
+                self.assertFalse(custom.exists())
+            finally:
+                dialog.close()
+
+    def test_favorite_pins_to_top_and_persists(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            custom = Path(tmp) / "characters"
+            favorites = Path(tmp) / "favorites.json"
+            dialog = self.make_dialog(custom, favorites, load_character_entries(self.gifs_dir, custom))
+            chosen = []
+            dialog.characterChosen.connect(chosen.append)
+            try:
+                card = next(
+                    button
+                    for button in dialog._buttons
+                    if button.property("characterFile") == "lulu_transparent_09.gif"
+                )
+                star = self.favorite_button_for(dialog, "lulu_transparent_09.gif")
+                self.assertEqual(star.text(), "☆")
+                self.assertGreaterEqual(star.x(), CARD_WIDTH // 2)
+                self.assertLessEqual(star.y(), CARD_HEIGHT // 4)
+                self.assertLessEqual(star.x() + star.width(), CARD_WIDTH)
+                self.assertIs(star.parentWidget(), card)
+
+                star.click()
+                self.assertEqual(dialog._buttons[0].property("characterFile"), "lulu_transparent_09.gif")
+                self.assertTrue(dialog._buttons[0].property("favorite"))
+                self.assertEqual(self.favorite_button_for(dialog, "lulu_transparent_09.gif").text(), "★")
+                self.assertEqual(chosen, [])
+                self.assertIsNone(dialog.selected_character)
+                self.assertEqual(
+                    json.loads(favorites.read_text(encoding="utf-8"))["favorites"],
+                    ["lulu_transparent_09.gif"],
+                )
+
+                # 再喜欢另一张：最近喜欢的排最前
+                self.favorite_button_for(dialog, "640 (1).gif").click()
+                self.assertEqual(
+                    [button.property("characterFile") for button in dialog._buttons[:2]],
+                    ["640 (1).gif", "lulu_transparent_09.gif"],
+                )
+
+                # 重新打开图库后依然置顶
+                reopened = self.make_dialog(custom, favorites, load_character_entries(self.gifs_dir, custom))
+                try:
+                    self.assertEqual(
+                        [button.property("characterFile") for button in reopened._buttons[:2]],
+                        ["640 (1).gif", "lulu_transparent_09.gif"],
+                    )
+                    self.assertEqual(self.favorite_button_for(reopened, "640 (1).gif").text(), "★")
+
+                    # 取消喜欢后回到原位置，其余收藏保持置顶
+                    self.favorite_button_for(reopened, "640 (1).gif").click()
+                    self.assertEqual(reopened._buttons[0].property("characterFile"), "lulu_transparent_09.gif")
+                    self.assertFalse(
+                        next(
+                            button
+                            for button in reopened._buttons
+                            if button.property("characterFile") == "640 (1).gif"
+                        ).property("favorite")
+                    )
+                    self.assertEqual(
+                        json.loads(favorites.read_text(encoding="utf-8"))["favorites"],
+                        ["lulu_transparent_09.gif"],
+                    )
+                    self.assertIsNone(reopened.selected_character)
+                finally:
+                    reopened.close()
+            finally:
+                dialog.close()
+
+    def test_pet_window_resolves_custom_character_and_menu_count(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            custom = Path(tmp) / "characters"
+            custom.mkdir()
+            write_test_image(custom / "my_lulu.png")
+            with mock.patch("lulu_pet.pet_window.user_characters_dir", return_value=custom):
+                window = PetWindow(PetController(AssetManager(None)), default_settings())
+                try:
+                    self.assertEqual(window._resolve_character_asset("my_lulu.png"), custom / "my_lulu.png")
+                    self.assertEqual(window._resolve_character_asset("missing.png").name, "qq_lulu_12.gif")
+                    window._set_body_character(custom / "my_lulu.png")
+                    self.assertEqual(window.settings.character_file, "my_lulu.png")
+                    self.assertEqual(window._character_assets["body"], custom / "my_lulu.png")
+                    change_menu = submenu_by_text(window.context_menu(), "更换形象")
+                    self.assertIn("全部形象（139个）…", [action.text() for action in change_menu.actions()])
+                finally:
+                    window.close()
 
 
 if __name__ == "__main__":

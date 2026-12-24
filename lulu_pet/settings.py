@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from .models import PetSettings, clamp_character_scale_percent
+from .models import PetSettings, clamp_character_scale_percent, is_supported_character_file
 from .paths import legacy_settings_path, user_settings_path
 
 
@@ -105,14 +105,9 @@ def _contract_name(value: Any) -> str:
 
 def _character_file(value: Any) -> str:
     fallback = str(DEFAULT_SETTINGS["character_file"])
-    if not isinstance(value, str):
+    if not is_supported_character_file(value):
         return fallback
-    name = value.strip()
-    if not name or "/" in name or "\\" in name:
-        return fallback
-    if Path(name).name != name or not name.lower().endswith(".gif"):
-        return fallback
-    return name
+    return str(value).strip()
 
 
 def migrate_legacy_settings(target: Path, legacy: Path) -> bool:

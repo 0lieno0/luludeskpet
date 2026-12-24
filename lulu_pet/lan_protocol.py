@@ -6,7 +6,11 @@ import re
 import uuid
 from typing import Any
 
-from .models import DEFAULT_CHARACTER_SCALE_PERCENT, clamp_character_scale_percent
+from .models import (
+    DEFAULT_CHARACTER_SCALE_PERCENT,
+    clamp_character_scale_percent,
+    is_supported_character_file,
+)
 
 
 LAN_MAGIC = "lulu-lan-pet"
@@ -57,9 +61,7 @@ def clean_character_file(value: Any) -> str:
     if not isinstance(value, str):
         return ""
     name = value.strip()
-    if not name or len(name) > 120 or "/" in name or "\\" in name:
-        return ""
-    if ".." in name or not name.lower().endswith(".gif"):
+    if not is_supported_character_file(name):
         return ""
     return name
 

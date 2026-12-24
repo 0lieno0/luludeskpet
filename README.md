@@ -185,7 +185,7 @@ assets/lulu_FocusMode/
 - `config/focus_records.json` 保存专注模式学习记录。
 - `config/*_records.json` 保存各小游戏最高纪录；这些文件由游戏运行时按需创建。
 
-更换形象菜单使用 `assets/lulu_transparent_gifs/` 下的透明 GIF。默认形象、游泳形象、睡衣形象和新增形象入口在 `lulu_pet/pet_window.py` 中维护（当前默认/主形象为 `qq_lulu_12.gif`，即编号 #126；“得瑟噜噜”为原版默认形象 `lulu_transparent_09.gif`，编号 #111；拖拽/下落形象为 `640 (1).gif`，即编号 #4；当菜单勾选“暂停移动”时，拖拽不切换形象（保持当前主形象），松手后停在原地不下落）。菜单里的“全部形象（N个）…”会打开 `lulu_pet/character_gallery.py` 的缩略图选择窗，自动收录 `assets/lulu_transparent_gifs/` 中的全部 GIF，编号与确认图一致（映射见 `assets/character_index.json`）；点击卡片即时换形象且窗口保持打开，可连续点选，点“关闭”或右上角 × 退出；新增 GIF 放进该目录即可自动出现在图库中，另外仍可在 `EXTRA_CHARACTER_GIFS` 里补充常用快捷入口。
+更换形象菜单使用 `assets/lulu_transparent_gifs/` 下的透明 GIF。默认形象、游泳形象、睡衣形象和新增形象入口在 `lulu_pet/pet_window.py` 中维护（当前默认/主形象为 `qq_lulu_12.gif`，即编号 #126；“得瑟噜噜”为原版默认形象 `lulu_transparent_09.gif`，编号 #111；拖拽/下落形象为 `640 (1).gif`，即编号 #4；当菜单勾选“暂停移动”时，拖拽不切换形象（保持当前主形象），松手后停在原地不下落）。菜单里的“全部形象（N个）…”会打开 `lulu_pet/character_gallery.py` 的缩略图选择窗，自动收录 `assets/lulu_transparent_gifs/` 中的全部 GIF，编号与确认图一致（映射见 `assets/character_index.json`）；点击卡片即时换形象且窗口保持打开，可连续点选，点“关闭”或右上角 × 退出；每张卡片右上角的 ☆ 可点喜欢，喜欢的形象会置顶到最前（最近喜欢的在最前，再点一次取消喜欢恢复原位，收藏记录保存在 `%APPDATA%\LuluDesktopPet\character_favorites.json`，源码版在 `config/character_favorites.json`）；图库最底部的「添加自定义」卡片可让用户从电脑里选 GIF / PNG / JPG / WebP 图片作为自定义形象（复制到 `%APPDATA%\LuluDesktopPet\characters\`，源码版在 `config/characters/`，升级覆盖程序不会丢，重名或与内置同名会自动加序号），自定义形象同样支持喜欢置顶。另外仍可在 `EXTRA_CHARACTER_GIFS` 里补充常用快捷入口。
 
 项目结构：
 
@@ -209,18 +209,18 @@ scripts/         素材处理和辅助脚本
 
 ```bash
 GITHUB_TOKEN=你的token .venv/Scripts/python.exe scripts/publish_update.py \
-  --repo 0lieno0/luludeskpet --version 1.14 \
-  --zip D:/lulu/north-cell-release/LuluDesktopPet-v1.14.zip \
+  --repo 0lieno0/luludeskpet --version 1.15 \
+  --zip D:/lulu/north-cell-release/LuluDesktopPet-v1.15.zip \
   --notes "更新说明" --publish
 ```
 
-脚本会在 GitHub 创建/复用 `v1.14` Release，上传 `LuluDesktopPet-v1.14.zip` 和 `latest.json`；朋友端点击 `检查更新` 即可同步。只生成 `latest.json` 不上传时去掉 `--publish` 与 token 即可。
+脚本会在 GitHub 创建/复用 `v1.15` Release，上传 `LuluDesktopPet-v1.15.zip` 和 `latest.json`；朋友端点击 `检查更新` 即可同步。只生成 `latest.json` 不上传时去掉 `--publish` 与 token 即可。
 
-没有 token 时也可以在 GitHub 网页手动发布：进入仓库的 Releases → 新建 `v1.14` 标签的 Release（不要勾选 prerelease）→ 上传 `LuluDesktopPet-v1.14.zip` 和 `latest.json` 两个附件 → Publish release。`releases/latest` 会自动指向这个版本。
+没有 token 时也可以在 GitHub 网页手动发布：进入仓库的 Releases → 新建 `v1.15` 标签的 Release（不要勾选 prerelease）→ 上传 `LuluDesktopPet-v1.15.zip` 和 `latest.json` 两个附件 → Publish release。`releases/latest` 会自动指向这个版本。
 
 ## 版本管理
 
-- 主分支固定为 `lulu`，只接受验证通过后的合并；所有更新都从 `lulu` 切出功能分支开发。目前版本号记录在 `VERSION` 文件与 Git tag 中（初始版本 `v1.00`，当前 `v1.14`）。
+- 主分支固定为 `lulu`，只接受验证通过后的合并；所有更新都从 `lulu` 切出功能分支开发。目前版本号记录在 `VERSION` 文件与 Git tag 中（初始版本 `v1.00`，当前 `v1.15`）。
 - 工作流程：
   1. 从主分支切新分支：`git switch lulu && git switch -c feat/xxx`
   2. 开发并运行测试：`QT_QPA_PLATFORM=offscreen .venv/Scripts/python.exe -m unittest discover -s tests`

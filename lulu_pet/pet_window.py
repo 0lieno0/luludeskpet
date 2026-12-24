@@ -27,10 +27,15 @@ from .games.merge_lulu import MERGE_LULU_WINDOW_SIZE, MergeLuluWindow
 from .games.whack_lulu import WhackLuluWindow
 from .interaction import DragIntentTracker
 from .menu_style import apply_lulu_menu_style
-from .models import PetSettings, clamp_character_scale_percent, scaled_window_size
+from .models import (
+    PetSettings,
+    clamp_character_scale_percent,
+    is_supported_character_file,
+    scaled_window_size,
+)
 from .motion import DesktopBounds, MotionEngine, MotionFrame, MotionMode
 from .native_window import remove_windows_frame_artifacts
-from .paths import project_root, resource_path, updates_dir
+from .paths import project_root, resource_path, updates_dir, user_characters_dir
 from .settings import SettingsStore
 from .settings_dialog import CharacterSizeDialog, SettingsDialog
 from .sticker_popup import StickerPopup
@@ -431,7 +436,10 @@ class PetWindow(QWidget):
         for label in EXTRA_CHARACTER_GIFS:
             change_menu.addAction(label, lambda checked=False, label=label: self.show_extra_character(label))
         change_menu.addSeparator()
-        gallery_entries = load_character_entries(resource_path("assets", "lulu_transparent_gifs"))
+        gallery_entries = load_character_entries(
+            resource_path("assets", "lulu_transparent_gifs"),
+            user_characters_dir(),
+        )
         change_menu.addAction(
             f"全部形象（{len(gallery_entries)}个）…",
             self.open_character_gallery,
@@ -440,13 +448,15 @@ class PetWindow(QWidget):
         return change_menu
 
     def open_character_gallery(self) -> None:
-        entries = load_character_entries(resource_path("assets", "lulu_transparent_gifs"))
+        custom_dir = user_characters_dir()
+        entries = load_character_entries(resource_path("assets", "lulu_transparent_gifs"), custom_dir)
         if not entries:
             return
         dialog = CharacterGalleryDialog(
             entries,
             current_file=self._character_assets["body"].name,
             parent=self,
+            custom_dir=custom_dir,
         )
         # 点选卡片时即时换形象，图库窗口保持打开，可连续切换；关闭窗口用右上角 × 或「关闭」按钮。
         dialog.characterChosen.connect(self._apply_gallery_character)
@@ -748,10 +758,14 @@ class PetWindow(QWidget):
     def _resolve_character_asset(self, file_name: str) -> Path:
         gifs_dir = resource_path("assets", "lulu_transparent_gifs")
         name = (file_name or "").strip()
-        if name and Path(name).name == name and name.lower().endswith(".gif"):
+        if is_supported_character_file(name):
             candidate = gifs_dir / name
             if candidate.is_file():
                 return candidate
+            # 用户自定义形象存在用户数据目录里，升级覆盖程序不会丢。
+            custom_candidate = user_characters_dir() / name
+            if custom_candidate.is_file():
+                return custom_candidate
         return self._default_character_asset
 
     def _save_settings(self) -> None:
