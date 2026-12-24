@@ -4,6 +4,8 @@
 
 > 适合想要一个轻量、可爱、开箱即用的桌面陪伴小工具。
 
+> **来源说明**：本项目基于 [north-cell/lulu_DeskTopPet](https://github.com/north-cell/lulu_DeskTopPet)（原作者 **north-cell**）修改而来，原始代码与形象素材版权归原作者所有；详细署名与许可提示见 [NOTICE.md](NOTICE.md)。
+
 ## 演示视频 🎬
 
 <video src="assets/demo/play.mp4" controls width="720">
@@ -33,8 +35,8 @@
 适合开发者或想自己改素材、改逻辑的用户。
 
 ```powershell
-git clone https://github.com/north-cell/lulu_DeskTopPet.git
-cd lulu_DeskTopPet
+git clone https://github.com/0lieno0/luludeskpet.git
+cd luludeskpet
 
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
@@ -209,24 +211,32 @@ scripts/         素材处理和辅助脚本
 
 ```bash
 .venv/Scripts/python.exe scripts/publish_update.py \
-  --repo 0lieno0/luludeskpet --version 1.20 \
-  --zip D:/lulu/north-cell-release/LuluDesktopPet-v1.20.zip \
+  --repo 0lieno0/luludeskpet --version 1.21 \
+  --zip D:/lulu/north-cell-release/LuluDesktopPet-v1.21.zip \
   --notes "更新说明" --publish
 ```
 
-也可以用 `GITHUB_TOKEN=你的token` 临时覆盖。脚本会在 GitHub 创建/复用 `v1.20` Release，上传 `LuluDesktopPet-v1.20.zip` 和 `latest.json`；朋友端点击 `检查更新` 即可同步。只生成 `latest.json` 不上传时去掉 `--publish` 即可。
+也可以用 `GITHUB_TOKEN=你的token` 临时覆盖。脚本会在 GitHub 创建/复用 `v1.21` Release，上传 `LuluDesktopPet-v1.21.zip` 和 `latest.json`；朋友端点击 `检查更新` 即可同步。只生成 `latest.json` 不上传时去掉 `--publish` 即可。
 
-没有登录凭据时也可以在 GitHub 网页手动发布：进入仓库的 Releases → 新建 `v1.20` 标签的 Release（不要勾选 prerelease）→ 上传 `LuluDesktopPet-v1.20.zip` 和 `latest.json` 两个附件 → Publish release。`releases/latest` 会自动指向这个版本。
+没有登录凭据时也可以在 GitHub 网页手动发布：进入仓库的 Releases → 新建 `v1.21` 标签的 Release（不要勾选 prerelease）→ 上传 `LuluDesktopPet-v1.21.zip` 和 `latest.json` 两个附件 → Publish release。`releases/latest` 会自动指向这个版本。
 
 ## 版本管理
 
-- 主分支固定为 `lulu`，只接受验证通过后的合并；所有更新都从 `lulu` 切出功能分支开发。目前版本号记录在 `VERSION` 文件与 Git tag 中（初始版本 `v1.00`，当前 `v1.20`）。
+- 主分支固定为 `lulu`，只接受验证通过后的合并；所有更新都从 `lulu` 切出功能分支开发。目前版本号记录在 `VERSION` 文件与 Git tag 中（初始版本 `v1.00`，当前 `v1.21`）。
 - 工作流程：
   1. 从主分支切新分支：`git switch lulu && git switch -c feat/xxx`
   2. 开发并运行测试：`QT_QPA_PLATFORM=offscreen .venv/Scripts/python.exe -m unittest discover -s tests`
   3. 确认无误后合并回主分支：`git switch lulu && git merge --no-ff feat/xxx`
   4. 视需要递增版本号并打 tag（如 `v1.01`），打包产物放进 `north-cell-release/`（不纳入 Git，`build*/`、`dist*/` 已忽略）。
 - 打包目录 `dist*/`、`build*/`、虚拟环境 `.venv/`、运行时记录 `config/*_records.json` 均不提交。
+
+## 来源与致谢
+
+本项目是 **north-cell** 的水豚噜噜桌宠 [north-cell/lulu_DeskTopPet](https://github.com/north-cell/lulu_DeskTopPet) 的衍生版本：
+
+- 原始应用代码（`lulu_pet/` 下的桌宠窗口、拖拽/下落、专注模式、小游戏、菜单等）与全部形象素材（`assets/` 下 138 个透明 GIF、演示视频等）均由原作者 **north-cell** 创作，版权归原作者所有。
+- 本仓库由 `0lieno0` 维护，在原项目基础上新增了自定义形象、喜欢置顶与轮播、图库改版、局域网串门（含自定义形象传递）、自动更新与发布流程等改动（见 Git 历史与 Release 说明）。
+- 上游仓库目前**没有附带 LICENSE 文件**，因此本项目不对上游代码与素材重新声明许可；在未取得原作者许可前请勿用于商业分发或公开二次分发，并保留本说明与上游链接。完整说明见 [NOTICE.md](NOTICE.md)。
 
 ## 说明 📌
 
