@@ -20,6 +20,7 @@ MAX_DATAGRAM_BYTES = 2048
 MAX_LINE_BYTES = 4096
 MAX_NAME_LENGTH = 16
 MAX_MESSAGE_LENGTH = 60
+MAX_CHARACTER_TRANSFER_BYTES = 25 * 1024 * 1024
 PROMPT_RATE_LIMIT = 4
 PROMPT_RATE_WINDOW_SECONDS = 30.0
 CONSENT_TIMEOUT_SECONDS = 35.0
@@ -64,6 +65,32 @@ def clean_character_file(value: Any) -> str:
     if not is_supported_character_file(name):
         return ""
     return name
+
+
+def clean_character_size(value: Any) -> int:
+    """串门时附带的形象图片字节数：0 表示不带，超过上限视为不带。"""
+    if isinstance(value, bool):
+        return 0
+    if isinstance(value, float):
+        if not value.is_integer():
+            return 0
+        value = int(value)
+    elif not isinstance(value, (int, str)):
+        return 0
+    try:
+        size = int(value)
+    except (TypeError, ValueError):
+        return 0
+    return size if 0 < size <= MAX_CHARACTER_TRANSFER_BYTES else 0
+
+
+def clean_character_sha256(value: Any) -> str:
+    if not isinstance(value, str):
+        return ""
+    text = value.strip().lower()
+    if len(text) != 64 or any(ch not in "0123456789abcdef" for ch in text):
+        return ""
+    return text
 
 
 def clean_scale_percent(value: Any) -> int:
@@ -188,8 +215,10 @@ def build_request(
     text: str = "",
     character_file: str = "",
     scale_percent: int = DEFAULT_CHARACTER_SCALE_PERCENT,
+    character_size: int = 0,
+    character_sha256: str = "",
 ) -> dict[str, Any]:
-    return {
+    payload = {
         "magic": LAN_MAGIC,
         "v": LAN_PROTOCOL_VERSION,
         "kind": "request",
@@ -201,6 +230,13 @@ def build_request(
         "action": clean_action(action),
         "text": clean_text(text) if action == "message" else "",
     }
+    # 自定义形象只在「过去串门」时随请求附带原始图片字节（紧跟在 JSON 行之后发送）。
+    size = clean_character_size(character_size) if action == "visit" else 0
+    digest = clean_character_sha256(character_sha256) if size else ""
+    if size and digest:
+        payload["character_size"] = size
+        payload["character_sha256"] = digest
+    return payload
 
 
 def parse_request(payload: Any) -> dict[str, Any] | None:
@@ -214,6 +250,10 @@ def parse_request(payload: Any) -> dict[str, Any] | None:
     text = clean_text(payload.get("text")) if action == "message" else ""
     if action == "message" and not text:
         return None
+    size = clean_character_size(payload.get("character_size")) if action == "visit" else 0
+    digest = clean_character_sha256(payload.get("character_sha256")) if size else ""
+    if not digest:
+        size = 0
     return {
         "request_id": request_id,
         "peer_id": peer_id,
@@ -222,6 +262,8 @@ def parse_request(payload: Any) -> dict[str, Any] | None:
         "scale_percent": clean_scale_percent(payload.get("scale_percent")),
         "action": action,
         "text": text,
+        "character_size": size,
+        "character_sha256": digest,
     }
 
 

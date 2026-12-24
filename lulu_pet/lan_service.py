@@ -1,6 +1,7 @@
 """局域网发现与点对点请求服务（纯标准库，不依赖 Qt，方便测试）。"""
 from __future__ import annotations
 
+import hashlib
 import queue
 import socket
 import threading
@@ -12,6 +13,7 @@ from typing import Callable, Iterable
 from .lan_protocol import (
     CONSENT_TIMEOUT_SECONDS,
     DEFAULT_DISCOVERY_PORT,
+    MAX_CHARACTER_TRANSFER_BYTES,
     MAX_DATAGRAM_BYTES,
     MAX_LINE_BYTES,
     PROMPT_RATE_LIMIT,
@@ -52,6 +54,7 @@ class IncomingRequest:
     peer: LanPeer
     action: str
     text: str
+    character_data: bytes = b""
 
 
 @dataclass(frozen=True)
@@ -331,18 +334,43 @@ class LanService:
                 daemon=True,
             ).start()
 
-    def _read_line(self, conn: socket.socket) -> bytes:
+    def _read_line_parts(self, conn: socket.socket) -> tuple[bytes, bytes]:
+        """读一行 JSON，返回 (含换行的行, 同一批 recv 里多读到的后续字节)。"""
         chunks = bytearray()
         while True:
-            chunk = conn.recv(1024)
+            chunk = conn.recv(4096)
             if not chunk:
                 break
             chunks.extend(chunk)
+            newline = chunks.find(b"\n")
+            if newline != -1:
+                return bytes(chunks[: newline + 1]), bytes(chunks[newline + 1 :])
             if len(chunks) > MAX_LINE_BYTES:
-                return b""
-            if b"\n" in chunk:
-                break
-        return bytes(chunks)
+                return b"", b""
+        return bytes(chunks), b""
+
+    def _read_line(self, conn: socket.socket) -> bytes:
+        line, _rest = self._read_line_parts(conn)
+        return line
+
+    def _read_character_data(self, conn: socket.socket, size: int, initial: bytes) -> bytes | None:
+        """读取请求行之后附带的形象图片字节；超时或长度不足返回 None。"""
+        if size <= 0 or size > MAX_CHARACTER_TRANSFER_BYTES:
+            return None
+        try:
+            conn.settimeout(max(5.0, min(30.0, size / (256 * 1024))))
+        except OSError:
+            return None
+        buffer = bytearray(initial[:size])
+        try:
+            while len(buffer) < size:
+                chunk = conn.recv(min(65536, size - len(buffer)))
+                if not chunk:
+                    return None
+                buffer.extend(chunk)
+        except OSError:
+            return None
+        return bytes(buffer)
 
     def _allow_prompt(self, peer_id: str, now: float) -> bool:
         with self._lock:
@@ -357,10 +385,16 @@ class LanService:
     def _handle_connection(self, conn: socket.socket, addr: tuple[str, int]) -> None:
         try:
             conn.settimeout(3.0)
-            line = self._read_line(conn)
+            line, leftover = self._read_line_parts(conn)
             request = parse_request(decode_json_line(line)) if line else None
             if request is None:
                 return
+            character_data = b""
+            size = request["character_size"]
+            if size:
+                raw = self._read_character_data(conn, size, leftover)
+                if raw is not None and hashlib.sha256(raw).hexdigest() == request["character_sha256"]:
+                    character_data = raw
             request_id = request["request_id"]
             peer_id = request["peer_id"]
             now = time.monotonic()
@@ -382,7 +416,12 @@ class LanService:
             waiter = _PendingResponse()
             with self._lock:
                 self._waiters[request_id] = waiter
-            self.events.put(("incoming", IncomingRequest(request_id, peer, request["action"], request["text"])))
+            self.events.put(
+                (
+                    "incoming",
+                    IncomingRequest(request_id, peer, request["action"], request["text"], character_data),
+                )
+            )
             waiter.event.wait(self.consent_timeout)
             with self._lock:
                 self._waiters.pop(request_id, None)
@@ -411,7 +450,13 @@ class LanService:
         waiter.event.set()
 
     # ------------------------------------------------------------------ outgoing requests
-    def send_request(self, peer: LanPeer, action: str, text: str = "") -> tuple[bool, str]:
+    def send_request(
+        self,
+        peer: LanPeer,
+        action: str,
+        text: str = "",
+        character_data: bytes | None = None,
+    ) -> tuple[bool, str]:
         action = clean_action(action)
         if not action:
             return False, "invalid"
@@ -422,6 +467,11 @@ class LanService:
             identity = self.identity
             character_file = self.character_file
             scale_percent = self.character_scale_percent
+        payload_data = b""
+        if action == "visit" and isinstance(character_data, (bytes, bytearray)):
+            candidate = bytes(character_data)
+            if 0 < len(candidate) <= MAX_CHARACTER_TRANSFER_BYTES:
+                payload_data = candidate
         payload = build_request(
             request_id,
             identity.peer_id,
@@ -430,11 +480,17 @@ class LanService:
             clean_text(text),
             character_file,
             scale_percent,
+            len(payload_data),
+            hashlib.sha256(payload_data).hexdigest() if payload_data else "",
         )
         try:
             with socket.create_connection((peer.host, peer.tcp_port), timeout=3.0) as conn:
                 conn.settimeout(self.request_timeout)
                 conn.sendall(encode_line(payload))
+                if payload_data:
+                    # 给旧版对端一点时间先读完 JSON 行，避免附带字节被合并在同一批 recv 里。
+                    time.sleep(0.05)
+                    conn.sendall(payload_data)
                 line = self._read_line(conn)
         except socket.timeout:
             return False, "timeout"

@@ -3,11 +3,16 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QRect, Qt, QTimer, Signal
+from PySide6.QtCore import QBuffer, QByteArray, QRect, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QMovie, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import QApplication, QWidget
 
-from .lan_protocol import DEFAULT_CHARACTER_FILE, clean_character_file, clean_name
+from .lan_protocol import (
+    DEFAULT_CHARACTER_FILE,
+    MAX_CHARACTER_TRANSFER_BYTES,
+    clean_character_file,
+    clean_name,
+)
 from .models import DEFAULT_CHARACTER_SCALE_PERCENT, clamp_character_scale_percent, scaled_window_size
 from .paths import resource_path
 
@@ -74,6 +79,7 @@ class LanGuestWindow(QWidget):
         default_hold_ms: int = GUEST_DEFAULT_HOLD_MS,
         start_side: str = "left",
         scale_percent: int = DEFAULT_CHARACTER_SCALE_PERCENT,
+        character_data: bytes = b"",
     ):
         super().__init__(None)
         self.peer_name = clean_name(peer_name, "小伙伴")
@@ -96,6 +102,11 @@ class LanGuestWindow(QWidget):
         self._movie: QMovie | None = None
         self._pixmap = QPixmap()
         self._target_character_file = clean_character_file(character_file) or DEFAULT_CHARACTER_FILE
+        # 对方带过来的自定义形象图片字节（仅「过去串门」会附带）；直接内存播放，不落盘。
+        if isinstance(character_data, (bytes, bytearray)) and 0 < len(character_data) <= MAX_CHARACTER_TRANSFER_BYTES:
+            self._target_character_data = bytes(character_data)
+        else:
+            self._target_character_data = b""
         # 入场先显示 #126，过一会儿再换成对方当前携带的形象。
         self._load_character(DEFAULT_CHARACTER_FILE)
 
@@ -137,30 +148,59 @@ class LanGuestWindow(QWidget):
     def target_character_file(self) -> str:
         return self._target_character_file
 
-    def _load_character(self, character_file: str) -> None:
+    def _stop_movie(self) -> None:
         if self._movie is not None:
             self._movie.stop()
             self._movie.deleteLater()
             self._movie = None
+
+    def _load_character_bytes(self, data: bytes, character_file: str) -> bool:
+        """用内存字节播放形象（GIF 走 QMovie + QBuffer，静态图走 QPixmap），不占用磁盘文件。"""
+        self._stop_movie()
+        self._pixmap = QPixmap()
+        if not data:
+            return False
+        movie = QMovie(self)
+        buffer = QBuffer(movie)
+        buffer.setData(QByteArray(data))
+        if buffer.open(QBuffer.OpenModeFlag.ReadOnly):
+            movie.setDevice(buffer)
+            if movie.isValid():
+                movie.setCacheMode(QMovie.CacheAll)
+                movie.frameChanged.connect(self._on_movie_frame)
+                self._movie = movie
+                movie.start()
+                self._character_file = character_file
+                return True
+        movie.deleteLater()
+        pixmap = QPixmap()
+        if pixmap.loadFromData(QByteArray(data)) and not pixmap.isNull():
+            self._pixmap = pixmap
+            self._character_file = character_file
+            return True
+        return False
+
+    def _load_character(self, character_file: str) -> None:
+        self._stop_movie()
         self._pixmap = QPixmap()
         path = _resolve_guest_gif(character_file)
-        self._character_file = path.name
-        movie = QMovie(str(path))
-        if movie.isValid():
-            movie.setCacheMode(QMovie.CacheAll)
-            movie.frameChanged.connect(self._on_movie_frame)
-            self._movie = movie
-            movie.start()
-        else:
-            pixmap = QPixmap(str(path))
-            if not pixmap.isNull():
-                self._pixmap = pixmap
+        try:
+            data = path.read_bytes()
+        except OSError:
+            data = b""
+        if not self._load_character_bytes(data, path.name):
+            self._character_file = path.name
 
     def _on_movie_frame(self, _frame: int) -> None:
         self.update()
 
     def _switch_to_target(self) -> None:
-        if self._target_character_file and self._target_character_file != self._character_file:
+        if self._target_character_data:
+            if not self._load_character_bytes(self._target_character_data, self._target_character_file):
+                if self._target_character_file != self._character_file:
+                    self._load_character(self._target_character_file)
+            self.update()
+        elif self._target_character_file and self._target_character_file != self._character_file:
             self._load_character(self._target_character_file)
             self.update()
 
