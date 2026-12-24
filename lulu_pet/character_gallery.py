@@ -5,23 +5,42 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QPointF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QIcon, QImageReader, QPainter, QPen, QPixmap, QShowEvent
+from PySide6.QtCore import QEvent, QPointF, QSize, Qt, Signal
+from PySide6.QtGui import (
+    QColor,
+    QCursor,
+    QIcon,
+    QImageReader,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPixmap,
+    QShowEvent,
+)
 from PySide6.QtWidgets import (
+    QApplication,
     QDialog,
     QFileDialog,
+    QFrame,
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QLayout,
     QMessageBox,
     QPushButton,
     QScrollArea,
+    QSpinBox,
     QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
-from .models import is_supported_character_file
+from .models import (
+    FAVORITE_ROTATE_MAX_SECONDS,
+    FAVORITE_ROTATE_MIN_SECONDS,
+    clamp_favorite_rotate_seconds,
+    is_supported_character_file,
+)
 from .paths import (
     legacy_user_characters_dir,
     legacy_user_favorites_path,
@@ -37,6 +56,8 @@ CARD_HEIGHT = 134
 INDEX_FILE_NAME = "character_index.json"
 MAX_CUSTOM_CHARACTER_BYTES = 25 * 1024 * 1024
 CUSTOM_LABEL_PREFIX = "自定义"
+SHELF_AVATAR_SIZE = 42
+HEART_ICON_SIZE = 14
 
 GALLERY_STYLE = """
 QDialog {
@@ -97,26 +118,36 @@ QToolButton#galleryAddButton:hover {
     background-color: #FFEBC4;
     border-color: #A8622F;
 }
+QToolButton[custom="true"][pinned="true"],
+QToolButton[pinned="true"] {
+    border-color: #DE9F32;
+    background-color: #FFF0C8;
+}
+QToolButton[pinned="true"]:hover {
+    border-color: #CF8E1F;
+    background-color: #FFE8B2;
+}
+QToolButton[pinned="true"][current="true"],
+QToolButton[custom="true"][pinned="true"][current="true"] {
+    border-color: #C78652;
+    background-color: #FFE3B0;
+}
 QToolButton#favoriteButton {
-    background-color: rgba(255, 248, 232, 220);
-    color: #B9A188;
+    background-color: rgba(255, 248, 232, 235);
     border: 1px solid #E7CFA6;
     border-radius: 11px;
-    font-size: 13px;
-    font-weight: 700;
     padding: 0;
 }
 QToolButton#favoriteButton:hover {
-    border-color: #C78652;
-    color: #C78652;
+    background-color: #FFF1D6;
+    border-color: #D97757;
 }
 QToolButton#favoriteButton[favorite="true"] {
-    background-color: #FFE3B0;
-    color: #D98E2B;
-    border-color: #D9A441;
+    background-color: #FFE3C8;
+    border-color: #E08D6A;
 }
 QToolButton#deleteButton {
-    background-color: rgba(255, 248, 232, 220);
+    background-color: rgba(255, 248, 232, 235);
     color: #B9A188;
     border: 1px solid #E7CFA6;
     border-radius: 11px;
@@ -128,6 +159,84 @@ QToolButton#deleteButton:hover {
     background-color: #FFDAD0;
     border-color: #D97757;
     color: #B7432B;
+}
+QLabel#pinBadge {
+    background-color: #E0A63C;
+    color: #FFFBF0;
+    border-radius: 7px;
+    font-size: 10px;
+    font-weight: 700;
+    padding: 0;
+}
+QFrame#galleryShelf {
+    background-color: #FFFBF0;
+    border: 2px solid #F0D9B0;
+    border-radius: 14px;
+}
+QLabel#shelfTitle {
+    color: #7B4D32;
+    font-size: 13px;
+    font-weight: 700;
+}
+QLabel#shelfEmpty {
+    color: #A58A70;
+    font-size: 12px;
+}
+QScrollArea#shelfScroll {
+    border: none;
+    background: transparent;
+}
+QWidget#shelfContainer {
+    background: transparent;
+}
+QToolButton#shelfAvatar {
+    background-color: #FFF8E8;
+    border: 2px solid #E7CFA6;
+    border-radius: 23px;
+    padding: 1px;
+}
+QToolButton#shelfAvatar:hover {
+    border-color: #D97757;
+    background-color: #FFEBC4;
+}
+QToolButton#shelfAvatar[shelfCurrent="true"] {
+    border-color: #C78652;
+    background-color: #FFE3B0;
+}
+QToolButton#rotateCheck {
+    background-color: #FFF8E8;
+    color: #9B7B5E;
+    border: 2px solid #E7CFA6;
+    border-radius: 15px;
+    font-size: 12px;
+    font-weight: 700;
+    padding: 4px 12px;
+}
+QToolButton#rotateCheck:hover {
+    border-color: #C78652;
+    color: #7B4D32;
+}
+QToolButton#rotateCheck:checked {
+    background-color: #D97757;
+    color: #FFFBF0;
+    border-color: #C35F3F;
+}
+QToolButton#rotateCheck:checked:hover {
+    background-color: #CE6A4B;
+    border-color: #B55437;
+}
+QSpinBox#rotateSpin {
+    background-color: #FFF8E8;
+    color: #5A3B26;
+    border: 2px solid #E7CFA6;
+    border-radius: 8px;
+    font-size: 12px;
+    font-weight: 700;
+    padding: 2px 4px;
+    min-width: 58px;
+}
+QSpinBox#rotateSpin:hover, QSpinBox#rotateSpin:focus {
+    border-color: #C78652;
 }
 QScrollBar:vertical {
     background: #F5E3C2;
@@ -359,8 +468,74 @@ def character_thumbnail(path: Path, size: int = THUMBNAIL_SIZE) -> QPixmap:
     return pixmap
 
 
+_HEART_ICON_CACHE: dict[tuple[bool, int], QIcon] = {}
+
+
+def heart_icon(filled: bool, size: int = HEART_ICON_SIZE) -> QIcon:
+    """手绘爱心图标：喜欢点亮为珊瑚红实心，未喜欢为浅棕描边空心。"""
+    key = (bool(filled), size)
+    cached = _HEART_ICON_CACHE.get(key)
+    if cached is not None:
+        return cached
+    pixmap = QPixmap(size, size)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    path = QPainterPath()
+    path.moveTo(size * 0.50, size * 0.88)
+    path.cubicTo(size * 0.10, size * 0.60, size * 0.04, size * 0.30, size * 0.24, size * 0.17)
+    path.cubicTo(size * 0.38, size * 0.08, size * 0.49, size * 0.16, size * 0.50, size * 0.28)
+    path.cubicTo(size * 0.51, size * 0.16, size * 0.62, size * 0.08, size * 0.76, size * 0.17)
+    path.cubicTo(size * 0.96, size * 0.30, size * 0.90, size * 0.60, size * 0.50, size * 0.88)
+    path.closeSubpath()
+    if filled:
+        painter.setPen(QPen(QColor("#C95A3D"), max(1.0, size * 0.09)))
+        painter.setBrush(QColor("#E2603F"))
+    else:
+        painter.setPen(QPen(QColor("#A58A70"), max(1.2, size * 0.11)))
+        painter.setBrush(QColor("#FFFBF0"))
+    painter.drawPath(path)
+    painter.end()
+    icon = QIcon(pixmap)
+    _HEART_ICON_CACHE[key] = icon
+    return icon
+
+
+def _circular_thumbnail(path: Path, diameter: int = SHELF_AVATAR_SIZE) -> QPixmap:
+    """顶部「我的置顶」收藏条用的圆形头像。"""
+    source = character_thumbnail(path, diameter)
+    pixmap = QPixmap(diameter, diameter)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    clip = QPainterPath()
+    clip.addEllipse(0, 0, diameter, diameter)
+    painter.setClipPath(clip)
+    painter.fillRect(0, 0, diameter, diameter, QColor("#FFF1D6"))
+    x = (diameter - source.width()) // 2
+    y = (diameter - source.height()) // 2
+    painter.drawPixmap(x, y, source)
+    painter.end()
+    return pixmap
+
+
+def build_delete_confirm(parent: QWidget | None, label: str):
+    """构造删除二次确认弹窗，返回 (弹窗, 删除按钮, 取消按钮)；默认焦点与 Esc 都落在取消。"""
+    box = QMessageBox(parent)
+    box.setIcon(QMessageBox.Icon.Warning)
+    box.setWindowTitle("删除自定义形象")
+    box.setText(f"确定删除自定义形象「{label}」吗？")
+    box.setInformativeText("删除后原文件会从桌宠目录中移除，无法恢复。")
+    delete_button = box.addButton("删除", QMessageBox.ButtonRole.DestructiveRole)
+    cancel_button = box.addButton("取消", QMessageBox.ButtonRole.RejectRole)
+    box.setDefaultButton(cancel_button)
+    box.setEscapeButton(cancel_button)
+    return box, delete_button, cancel_button
+
+
 class CharacterGalleryDialog(QDialog):
     characterChosen = Signal(str)
+    rotateSettingsChanged = Signal(bool, int)
 
     def __init__(
         self,
@@ -371,6 +546,8 @@ class CharacterGalleryDialog(QDialog):
         custom_dir: Path | None = None,
         favorites_path: Path | None = None,
         fallback_character: Path | None = None,
+        rotate_enabled: bool = False,
+        rotate_seconds: int = 10,
     ):
         super().__init__(parent)
         if custom_dir is None and favorites_path is None:
@@ -385,9 +562,14 @@ class CharacterGalleryDialog(QDialog):
         self._positioned = False
         self._buttons: list[QToolButton] = []
         self._current_button: QToolButton | None = None
+        self._card_parts: dict[str, dict[str, Any]] = {}
+        self._hovered_file: str | None = None
+        self._shelf_buttons: dict[str, QToolButton] = {}
+        self._rotate_enabled = bool(rotate_enabled)
+        self._rotate_seconds = clamp_favorite_rotate_seconds(rotate_seconds)
         self.setWindowTitle("更换形象 · 全部形象")
         self.setModal(True)
-        self.resize(748, 672)
+        self.resize(748, 684)
         self.setStyleSheet(GALLERY_STYLE)
 
         layout = QVBoxLayout(self)
@@ -400,7 +582,10 @@ class CharacterGalleryDialog(QDialog):
 
         self._subtitle = QLabel(self)
         self._subtitle.setObjectName("gallerySubtitle")
+        self._subtitle.setWordWrap(True)
         layout.addWidget(self._subtitle)
+
+        layout.addWidget(self._create_shelf())
 
         scroll = QScrollArea(self)
         scroll.setWidgetResizable(True)
@@ -443,6 +628,71 @@ class CharacterGalleryDialog(QDialog):
         rest = [entry for entry in self._entries if entry["file"] not in pinned_files]
         return pinned + rest
 
+    def _create_shelf(self) -> QFrame:
+        shelf = QFrame(self)
+        shelf.setObjectName("galleryShelf")
+        shelf_layout = QHBoxLayout(shelf)
+        shelf_layout.setContentsMargins(10, 6, 10, 6)
+        shelf_layout.setSpacing(8)
+
+        title = QLabel("我的置顶", shelf)
+        title.setObjectName("shelfTitle")
+        shelf_layout.addWidget(title)
+
+        shelf_scroll = QScrollArea(shelf)
+        shelf_scroll.setObjectName("shelfScroll")
+        shelf_scroll.setWidgetResizable(True)
+        shelf_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        shelf_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        shelf_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        shelf_scroll.setFixedHeight(56)
+        container = QWidget(shelf_scroll)
+        container.setObjectName("shelfContainer")
+        row = QHBoxLayout(container)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(6)
+        row.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        row.setSizeConstraint(QLayout.SizeConstraint.SetMinAndMaxSize)
+        shelf_scroll.setWidget(container)
+        shelf_layout.addWidget(shelf_scroll, 1)
+
+        self._rotate_check = QToolButton(shelf)
+        self._rotate_check.setObjectName("rotateCheck")
+        self._rotate_check.setText("自动轮播")
+        self._rotate_check.setCheckable(True)
+        self._rotate_check.setToolTip("开启后，桌宠会按设定间隔自动在喜欢的形象之间切换")
+        self._rotate_check.setChecked(self._rotate_enabled)
+        self._rotate_check.setCursor(Qt.CursorShape.PointingHandCursor)
+        shelf_layout.addWidget(self._rotate_check)
+
+        self._rotate_spin = QSpinBox(shelf)
+        self._rotate_spin.setObjectName("rotateSpin")
+        self._rotate_spin.setRange(FAVORITE_ROTATE_MIN_SECONDS, FAVORITE_ROTATE_MAX_SECONDS)
+        self._rotate_spin.setValue(self._rotate_seconds)
+        self._rotate_spin.setSuffix(" 秒")
+        self._rotate_spin.setToolTip(
+            f"每隔多少秒切换下一个喜欢的形象（{FAVORITE_ROTATE_MIN_SECONDS}–{FAVORITE_ROTATE_MAX_SECONDS} 秒）"
+        )
+        self._rotate_spin.setCursor(Qt.CursorShape.PointingHandCursor)
+        shelf_layout.addWidget(self._rotate_spin)
+
+        self._shelf = shelf
+        self._shelf_scroll = shelf_scroll
+        self._shelf_container = container
+        self._shelf_row = row
+        self._rotate_check.toggled.connect(self._on_rotate_controls_changed)
+        self._rotate_spin.valueChanged.connect(self._on_rotate_controls_changed)
+        return shelf
+
+    def _on_rotate_controls_changed(self, *_args: Any) -> None:
+        enabled = self._rotate_check.isChecked()
+        seconds = clamp_favorite_rotate_seconds(self._rotate_spin.value())
+        if enabled == self._rotate_enabled and seconds == self._rotate_seconds:
+            return
+        self._rotate_enabled = enabled
+        self._rotate_seconds = seconds
+        self.rotateSettingsChanged.emit(enabled, seconds)
+
     def _rebuild_grid(self) -> None:
         while self._grid.count():
             item = self._grid.takeAt(0)
@@ -452,6 +702,8 @@ class CharacterGalleryDialog(QDialog):
                 widget.deleteLater()
         self._buttons = []
         self._current_button = None
+        self._card_parts = {}
+        self._hovered_file = None
         ordered = self._ordered_entries()
         for index, entry in enumerate(ordered):
             is_current = entry["file"] == self._current_file
@@ -468,6 +720,84 @@ class CharacterGalleryDialog(QDialog):
         self._title.setText(f"全部形象 · 共 {len(self._entries)} 个")
         self._subtitle.setText(self._subtitle_text())
         self._container.adjustSize()
+        self._rebuild_shelf()
+        self._apply_hover_state()
+
+    def _rebuild_shelf(self) -> None:
+        """重建顶部「我的置顶」收藏条：按喜欢顺序显示圆头像，空时给出提示。"""
+        while self._shelf_row.count():
+            item = self._shelf_row.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.setParent(None)
+                widget.deleteLater()
+        self._shelf_buttons = {}
+        by_file = {entry["file"]: entry for entry in self._entries}
+        shelf_entries = [by_file[name] for name in self._favorites if name in by_file]
+        if not shelf_entries:
+            empty = QLabel("还没有喜欢的形象：鼠标移到卡片上，点右上角 ♥ 即可置顶到这里", self._shelf_container)
+            empty.setObjectName("shelfEmpty")
+            self._shelf_row.addWidget(empty)
+        else:
+            for entry in shelf_entries:
+                avatar = QToolButton(self._shelf_container)
+                avatar.setObjectName("shelfAvatar")
+                avatar.setProperty("shelfFor", entry["file"])
+                avatar.setFixedSize(50, 50)
+                avatar.setIcon(QIcon(_circular_thumbnail(entry["path"], SHELF_AVATAR_SIZE)))
+                avatar.setIconSize(QSize(SHELF_AVATAR_SIZE, SHELF_AVATAR_SIZE))
+                avatar.setToolTip(f"置顶 · {entry['label']} · {entry['file']}（点击切换）")
+                avatar.setCursor(Qt.CursorShape.PointingHandCursor)
+                avatar.clicked.connect(lambda checked=False, path=entry["path"]: self._choose(Path(path)))
+                self._shelf_row.addWidget(avatar)
+                self._shelf_buttons[entry["file"]] = avatar
+        self._update_shelf_current()
+
+    def _update_shelf_current(self) -> None:
+        for name, button in self._shelf_buttons.items():
+            current = name == self._current_file
+            if bool(button.property("shelfCurrent")) == current:
+                continue
+            button.setProperty("shelfCurrent", current)
+            button.style().unpolish(button)
+            button.style().polish(button)
+            button.update()
+
+    def _apply_hover_state(self) -> None:
+        """方案 C：卡片平时干净，悬停才浮出 ♥（普通卡）/ ×（自定义卡）；已喜欢的心形常显。"""
+        for name, parts in self._card_parts.items():
+            hovered = self._hovered_file == name
+            pinned = name in self._favorites
+            parts["favorite"].setVisible(hovered or pinned)
+            delete = parts.get("delete")
+            if delete is not None:
+                delete.setVisible(hovered)
+
+    def _set_hover_card(self, file_name: str | None) -> None:
+        if self._hovered_file == file_name:
+            return
+        self._hovered_file = file_name
+        self._apply_hover_state()
+
+    def eventFilter(self, watched, event) -> bool:
+        event_type = event.type()
+        if event_type in (QEvent.Type.Enter, QEvent.Type.Leave):
+            name = watched.property("hoverFor")
+            if name:
+                if event_type == QEvent.Type.Enter:
+                    self._set_hover_card(str(name))
+                elif self._hovered_file == name:
+                    # 移到同一张卡片的子按钮时保持浮标显示；真正离开卡片才收起。
+                    widget = QApplication.widgetAt(QCursor.pos())
+                    keep = False
+                    while widget is not None:
+                        if widget.property("hoverFor") == name:
+                            keep = True
+                            break
+                        widget = widget.parentWidget()
+                    if not keep:
+                        self._set_hover_card(None)
+        return super().eventFilter(watched, event)
 
     def _create_button(self, entry: dict[str, Any], is_current: bool) -> QToolButton:
         is_favorite = entry["file"] in self._favorites
@@ -476,6 +806,9 @@ class CharacterGalleryDialog(QDialog):
         button.setProperty("current", bool(is_current))
         button.setProperty("custom", bool(entry.get("custom")))
         button.setProperty("favorite", is_favorite)
+        button.setProperty("pinned", is_favorite)
+        button.setProperty("hoverFor", entry["file"])
+        button.installEventFilter(self)
         button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
         button.setIcon(QIcon(character_thumbnail(entry["path"])))
         button.setIconSize(QSize(THUMBNAIL_SIZE, THUMBNAIL_SIZE))
@@ -494,23 +827,45 @@ class CharacterGalleryDialog(QDialog):
         favorite.setObjectName("favoriteButton")
         favorite.setProperty("favoriteFor", entry["file"])
         favorite.setProperty("favorite", is_favorite)
+        favorite.setProperty("hoverFor", entry["file"])
+        favorite.installEventFilter(self)
+        favorite.setIcon(heart_icon(is_favorite))
+        favorite.setIconSize(QSize(HEART_ICON_SIZE, HEART_ICON_SIZE))
         favorite.setFixedSize(22, 22)
         favorite.move(CARD_WIDTH - 26, 4)
         favorite.setCursor(Qt.CursorShape.PointingHandCursor)
-        favorite.setText("★" if is_favorite else "☆")
         favorite.setToolTip("取消喜欢" if is_favorite else "喜欢并置顶")
         favorite.clicked.connect(lambda checked=False, name=entry["file"]: self._toggle_favorite(name))
 
+        delete: QToolButton | None = None
         if entry.get("custom"):
             delete = QToolButton(button)
             delete.setObjectName("deleteButton")
             delete.setProperty("deleteFor", entry["file"])
+            delete.setProperty("hoverFor", entry["file"])
+            delete.installEventFilter(self)
             delete.setFixedSize(22, 22)
             delete.move(4, 4)
             delete.setCursor(Qt.CursorShape.PointingHandCursor)
             delete.setText("×")
             delete.setToolTip(f"删除自定义形象「{entry['label']}」")
             delete.clicked.connect(lambda checked=False, name=entry["file"]: self.delete_custom_character(name))
+
+        badge: QLabel | None = None
+        if is_favorite:
+            badge = QLabel("置顶", button)
+            badge.setObjectName("pinBadge")
+            badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            badge.setFixedSize(30, 15)
+            badge.move((CARD_WIDTH - 30) // 2, 5)
+            badge.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+
+        self._card_parts[entry["file"]] = {
+            "button": button,
+            "favorite": favorite,
+            "delete": delete,
+            "badge": badge,
+        }
         return button
 
     def _create_add_button(self) -> QToolButton:
@@ -528,7 +883,10 @@ class CharacterGalleryDialog(QDialog):
         return button
 
     def _subtitle_text(self) -> str:
-        text = "编号与确认图一致，点击卡片即可更换形象；点右上角 ☆ 喜欢后会置顶；底部「添加自定义」可多选导入，自定义形象左上角 × 可删除。"
+        text = (
+            "点击卡片即可换形象；悬停卡片点右上角 ♥ 喜欢并置顶（金边+「置顶」标），"
+            "顶部「我的置顶」可点头像或自动轮播；自定义形象悬停左上角 × 删除（二次确认）。"
+        )
         current_label = next(
             (entry["label"] for entry in self._entries if entry["file"] == self._current_file),
             None,
@@ -555,6 +913,7 @@ class CharacterGalleryDialog(QDialog):
             button.style().unpolish(button)
             button.style().polish(button)
             button.update()
+        self._update_shelf_current()
         if self._subtitle is not None:
             self._subtitle.setText(self._subtitle_text())
 
@@ -621,16 +980,8 @@ class CharacterGalleryDialog(QDialog):
         )
         if entry is None:
             return False
-        if confirm:
-            answer = QMessageBox.question(
-                self,
-                "删除自定义形象",
-                f"确定删除自定义形象「{entry['label']}」吗？\n原文件会从桌宠目录中移除，无法恢复。",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No,
-            )
-            if answer != QMessageBox.StandardButton.Yes:
-                return False
+        if confirm and not self._confirm_delete(entry["label"]):
+            return False
         try:
             Path(entry["path"]).unlink()
         except OSError as exc:
@@ -663,6 +1014,12 @@ class CharacterGalleryDialog(QDialog):
         else:
             self._mark_current(self._current_file or "")
         return True
+
+    def _confirm_delete(self, label: str) -> bool:
+        """删除二次确认：弹窗默认停在「取消」，只有明确点「删除」才返回 True。"""
+        box, delete_button, _cancel = build_delete_confirm(self, label)
+        box.exec()
+        return box.clickedButton() is delete_button
 
     def _copy_custom_character(
         self,

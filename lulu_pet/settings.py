@@ -4,7 +4,13 @@ import json
 from pathlib import Path
 from typing import Any
 
-from .models import PetSettings, clamp_character_scale_percent, is_supported_character_file
+from .models import (
+    DEFAULT_FAVORITE_ROTATE_SECONDS,
+    PetSettings,
+    clamp_character_scale_percent,
+    clamp_favorite_rotate_seconds,
+    is_supported_character_file,
+)
 from .paths import legacy_settings_path, user_settings_path
 
 
@@ -18,6 +24,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "contract_name": "shouting",
     "character_file": "qq_lulu_12.gif",
     "character_scale_percent": 100,
+    "favorite_rotate_enabled": False,
+    "favorite_rotate_seconds": DEFAULT_FAVORITE_ROTATE_SECONDS,
 }
 
 
@@ -55,6 +63,12 @@ class SettingsStore:
             character_scale_percent=clamp_character_scale_percent(
                 data.get("character_scale_percent", DEFAULT_SETTINGS["character_scale_percent"])
             ),
+            favorite_rotate_enabled=bool(
+                data.get("favorite_rotate_enabled", DEFAULT_SETTINGS["favorite_rotate_enabled"])
+            ),
+            favorite_rotate_seconds=clamp_favorite_rotate_seconds(
+                data.get("favorite_rotate_seconds", DEFAULT_SETTINGS["favorite_rotate_seconds"])
+            ),
         )
 
     def save(self, settings: PetSettings) -> None:
@@ -69,6 +83,8 @@ class SettingsStore:
             "contract_name": settings.contract_name,
             "character_file": settings.character_file,
             "character_scale_percent": clamp_character_scale_percent(settings.character_scale_percent),
+            "favorite_rotate_enabled": bool(settings.favorite_rotate_enabled),
+            "favorite_rotate_seconds": clamp_favorite_rotate_seconds(settings.favorite_rotate_seconds),
         }
         temp_path = self.path.with_name(self.path.name + ".tmp")
         temp_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")

@@ -14,7 +14,12 @@ from PySide6.QtWidgets import QApplication, QDialog, QMenu, QMessageBox, QWidget
 
 from . import __version__
 from .bubble import BubbleWidget
-from .character_gallery import CharacterGalleryDialog, load_character_entries, migrate_legacy_gallery_data
+from .character_gallery import (
+    CharacterGalleryDialog,
+    load_character_entries,
+    load_favorites,
+    migrate_legacy_gallery_data,
+)
 from .contract_dialog import ContractDialog
 from .controller import PetController
 from .focus_records import FocusRecord, FocusRecordStore
@@ -30,12 +35,19 @@ from .menu_style import apply_lulu_menu_style
 from .models import (
     PetSettings,
     clamp_character_scale_percent,
+    clamp_favorite_rotate_seconds,
     is_supported_character_file,
     scaled_window_size,
 )
 from .motion import DesktopBounds, MotionEngine, MotionFrame, MotionMode
 from .native_window import remove_windows_frame_artifacts
-from .paths import project_root, resource_path, updates_dir, user_characters_dir
+from .paths import (
+    project_root,
+    resource_path,
+    updates_dir,
+    user_characters_dir,
+    user_favorites_path,
+)
 from .settings import SettingsStore
 from .settings_dialog import CharacterSizeDialog, SettingsDialog
 from .sticker_popup import StickerPopup
@@ -175,6 +187,10 @@ class PetWindow(QWidget):
         self._speech_timer = QTimer(self)
         self._speech_timer.timeout.connect(self._say_random_line)
         self._speech_timer.start(5000)
+
+        self._favorite_rotate_timer = QTimer(self)
+        self._favorite_rotate_timer.timeout.connect(self._rotate_favorite_character)
+        self._sync_favorite_rotate_timer()
 
     def set_always_on_top(self, enabled: bool, *, save_settings: bool = True) -> None:
         self._always_on_top = enabled
@@ -460,13 +476,63 @@ class PetWindow(QWidget):
             parent=self,
             custom_dir=custom_dir,
             fallback_character=self._default_character_asset,
+            rotate_enabled=bool(self.settings.favorite_rotate_enabled),
+            rotate_seconds=self.settings.favorite_rotate_seconds,
         )
         # 点选卡片时即时换形象，图库窗口保持打开，可连续切换；关闭窗口用右上角 × 或「关闭」按钮。
         dialog.characterChosen.connect(self._apply_gallery_character)
+        rotate_signal = getattr(dialog, "rotateSettingsChanged", None)
+        if rotate_signal is not None:
+            rotate_signal.connect(self._on_gallery_rotate_settings_changed)
         dialog.exec()
 
     def _apply_gallery_character(self, character_path: str) -> None:
         self._set_body_character(Path(character_path))
+
+    def _favorite_character_paths(self) -> list[Path]:
+        """按喜欢顺序（最近喜欢在前）返回仍存在的收藏形象文件。"""
+        gifs_dir = resource_path("assets", "lulu_transparent_gifs")
+        custom_dir = user_characters_dir()
+        paths: list[Path] = []
+        for name in load_favorites(user_favorites_path()):
+            if not is_supported_character_file(name):
+                continue
+            candidate = gifs_dir / name
+            if not candidate.is_file():
+                candidate = custom_dir / name
+            if candidate.is_file():
+                paths.append(candidate)
+        return paths
+
+    def _sync_favorite_rotate_timer(self) -> None:
+        interval = max(1000, clamp_favorite_rotate_seconds(self.settings.favorite_rotate_seconds) * 1000)
+        if self.settings.favorite_rotate_enabled:
+            self._favorite_rotate_timer.start(interval)
+        else:
+            self._favorite_rotate_timer.stop()
+
+    def _on_gallery_rotate_settings_changed(self, enabled: bool, seconds: int) -> None:
+        self.settings = replace(
+            self.settings,
+            favorite_rotate_enabled=bool(enabled),
+            favorite_rotate_seconds=clamp_favorite_rotate_seconds(seconds),
+        )
+        self._save_settings()
+        self._sync_favorite_rotate_timer()
+
+    def _rotate_favorite_character(self) -> None:
+        """自动轮播：在喜欢的形象间按顺序循环切换；专注/休息/拖拽/小游戏时不打扰。"""
+        if self._focus_active or self._resting or self._dragging or self._active_game_window is not None:
+            return
+        paths = self._favorite_character_paths()
+        if not paths:
+            return
+        current_name = self._character_assets["body"].name
+        index = next((i for i, path in enumerate(paths) if path.name == current_name), -1)
+        next_path = paths[(index + 1) % len(paths)] if index >= 0 else paths[0]
+        if next_path.name == current_name:
+            return
+        self._set_body_character(next_path, save=False)
 
     def add_focus_mode_menu(self, menu: QMenu, start_focus_callback=None) -> QMenu:
         focus_menu = apply_lulu_menu_style(QMenu("专注模式", menu))
@@ -787,14 +853,19 @@ class PetWindow(QWidget):
         )
         self._save_settings()
 
-    def _set_body_character(self, path: Path) -> None:
+    def _set_body_character(self, path: Path, *, save: bool = True) -> None:
         self._character_assets["body"] = path
         self.settings = replace(self.settings, character_file=path.name)
         self._resting = False
         self._clear_sticker()
         self._character_key = ""
         self._apply_character_for_mode(self.motion.mode)
-        self._save_settings()
+        if save:
+            self._save_settings()
+        timer = getattr(self, "_favorite_rotate_timer", None)
+        if timer is not None and timer.isActive():
+            # 手动切换或轮播切换后重新计时，避免刚切完马上又轮到下一张。
+            timer.start(timer.interval())
         self.update()
 
     def _set_character_frame(self, movie: QMovie) -> None:

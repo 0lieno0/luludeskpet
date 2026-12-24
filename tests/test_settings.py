@@ -2,6 +2,7 @@ import json
 import os
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
@@ -178,6 +179,36 @@ class SettingsStoreTests(unittest.TestCase):
 
     def test_source_run_updates_cache_stays_in_project(self):
         self.assertEqual(paths.updates_dir(), paths.project_root() / ".lulu_updates" / "updates")
+
+    def test_favorite_rotate_settings_default_clamp_and_round_trip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "settings.json"
+            store = SettingsStore(path)
+            path.write_text(json.dumps({"always_on_top": True}), encoding="utf-8")
+            settings = store.load()
+            self.assertFalse(settings.favorite_rotate_enabled)
+            self.assertEqual(settings.favorite_rotate_seconds, 10)
+
+            path.write_text(
+                json.dumps({"favorite_rotate_enabled": True, "favorite_rotate_seconds": 25}),
+                encoding="utf-8",
+            )
+            settings = store.load()
+            self.assertTrue(settings.favorite_rotate_enabled)
+            self.assertEqual(settings.favorite_rotate_seconds, 25)
+
+            store.save(replace(settings, favorite_rotate_enabled=False, favorite_rotate_seconds=99999))
+            reloaded = store.load()
+            self.assertFalse(reloaded.favorite_rotate_enabled)
+            self.assertEqual(reloaded.favorite_rotate_seconds, 3600)
+            saved = json.loads(path.read_text(encoding="utf-8"))
+            self.assertFalse(saved["favorite_rotate_enabled"])
+            self.assertEqual(saved["favorite_rotate_seconds"], 3600)
+
+            path.write_text(json.dumps({"favorite_rotate_seconds": 1}), encoding="utf-8")
+            self.assertEqual(store.load().favorite_rotate_seconds, 3)
+            path.write_text(json.dumps({"favorite_rotate_seconds": "abc"}), encoding="utf-8")
+            self.assertEqual(store.load().favorite_rotate_seconds, 10)
 
 
 if __name__ == "__main__":

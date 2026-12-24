@@ -7,6 +7,10 @@ from pathlib import Path
 CHARACTER_SCALE_MIN_PERCENT = 50
 CHARACTER_SCALE_MAX_PERCENT = 500
 DEFAULT_CHARACTER_SCALE_PERCENT = 100
+# 喜欢的形象自动轮播：默认关闭，间隔 3–3600 秒（默认 10 秒）。
+FAVORITE_ROTATE_MIN_SECONDS = 3
+FAVORITE_ROTATE_MAX_SECONDS = 3600
+DEFAULT_FAVORITE_ROTATE_SECONDS = 10
 # 内置形象与用户自定义形象允许的图片格式。
 CHARACTER_FILE_EXTENSIONS = (".gif", ".png", ".jpg", ".jpeg", ".webp")
 
@@ -31,6 +35,14 @@ def clamp_character_scale_percent(value: object) -> int:
     return max(CHARACTER_SCALE_MIN_PERCENT, min(CHARACTER_SCALE_MAX_PERCENT, number))
 
 
+def clamp_favorite_rotate_seconds(value: object) -> int:
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return DEFAULT_FAVORITE_ROTATE_SECONDS
+    return max(FAVORITE_ROTATE_MIN_SECONDS, min(FAVORITE_ROTATE_MAX_SECONDS, number))
+
+
 def scaled_window_size(base_size: tuple[int, int], percent: int) -> tuple[int, int]:
     percent = clamp_character_scale_percent(percent)
     scale = percent / 100
@@ -50,6 +62,8 @@ class PetSettings:
     contract_name: str = "shouting"
     character_file: str = "qq_lulu_12.gif"
     character_scale_percent: int = DEFAULT_CHARACTER_SCALE_PERCENT
+    favorite_rotate_enabled: bool = False
+    favorite_rotate_seconds: int = DEFAULT_FAVORITE_ROTATE_SECONDS
 
 
 @dataclass(frozen=True)
