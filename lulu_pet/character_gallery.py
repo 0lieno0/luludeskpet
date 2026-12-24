@@ -1,16 +1,19 @@
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QSize, Qt, Signal
-from PySide6.QtGui import QIcon, QImageReader, QPixmap, QShowEvent
+from PySide6.QtCore import QPointF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QIcon, QImageReader, QPainter, QPen, QPixmap, QShowEvent
 from PySide6.QtWidgets import (
     QDialog,
+    QFileDialog,
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QMessageBox,
     QPushButton,
     QScrollArea,
     QToolButton,
@@ -18,12 +21,17 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .models import is_supported_character_file
+from .paths import user_characters_dir, user_favorites_path
+
 
 GALLERY_COLUMNS = 6
 THUMBNAIL_SIZE = 92
 CARD_WIDTH = 106
 CARD_HEIGHT = 134
 INDEX_FILE_NAME = "character_index.json"
+MAX_CUSTOM_CHARACTER_BYTES = 25 * 1024 * 1024
+CUSTOM_LABEL_PREFIX = "自定义"
 
 GALLERY_STYLE = """
 QDialog {
@@ -62,6 +70,45 @@ QToolButton[current="true"] {
     border-color: #C78652;
     background-color: #FFE3B0;
     color: #7B4D32;
+}
+QToolButton[custom="true"] {
+    border-style: dashed;
+    border-color: #D8B98E;
+}
+QToolButton[custom="true"][current="true"] {
+    border-style: solid;
+    border-color: #C78652;
+}
+QToolButton#galleryAddButton {
+    background-color: #FFFBF0;
+    color: #7B4D32;
+    border: 2px dashed #C78652;
+    border-radius: 12px;
+    font-size: 12px;
+    font-weight: 700;
+    padding: 4px;
+}
+QToolButton#galleryAddButton:hover {
+    background-color: #FFEBC4;
+    border-color: #A8622F;
+}
+QToolButton#favoriteButton {
+    background-color: rgba(255, 248, 232, 220);
+    color: #B9A188;
+    border: 1px solid #E7CFA6;
+    border-radius: 11px;
+    font-size: 13px;
+    font-weight: 700;
+    padding: 0;
+}
+QToolButton#favoriteButton:hover {
+    border-color: #C78652;
+    color: #C78652;
+}
+QToolButton#favoriteButton[favorite="true"] {
+    background-color: #FFE3B0;
+    color: #D98E2B;
+    border-color: #D9A441;
 }
 QScrollBar:vertical {
     background: #F5E3C2;
@@ -116,8 +163,51 @@ def _load_index_numbers(gifs_dir: Path) -> dict[str, int]:
     return numbers
 
 
-def load_character_entries(gifs_dir: Path) -> list[dict[str, Any]]:
-    """Return every GIF in the character folder, numbered like the confirmation sheet."""
+def _file_mtime(path: Path) -> float:
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
+def load_custom_character_entries(custom_dir: Path, reserved_names: set[str] | None = None) -> list[dict[str, Any]]:
+    """扫描用户自定义形象目录，按添加时间排序，编号为「自定义1」「自定义2」…
+
+    reserved_names 是内置形象文件名（小写），与内置重名的自定义文件会被跳过，避免选中歧义。
+    """
+    custom_dir = Path(custom_dir)
+    if not custom_dir.is_dir():
+        return []
+    reserved = {name.lower() for name in (reserved_names or set())}
+    try:
+        files = [
+            path
+            for path in custom_dir.iterdir()
+            if path.is_file()
+            and is_supported_character_file(path.name)
+            and path.name.lower() not in reserved
+        ]
+    except OSError:
+        return []
+    files.sort(key=lambda path: (_file_mtime(path), path.name.lower()))
+    entries: list[dict[str, Any]] = []
+    for index, path in enumerate(files, start=1):
+        entries.append(
+            {
+                "file": path.name,
+                "path": path,
+                "label": f"{CUSTOM_LABEL_PREFIX}{index}",
+                "custom": True,
+            }
+        )
+    return entries
+
+
+def load_character_entries(gifs_dir: Path, custom_dir: Path | None = None) -> list[dict[str, Any]]:
+    """Return every GIF in the character folder, numbered like the confirmation sheet.
+
+    传入 custom_dir 时，把用户自行添加的自定义形象追加在内置形象之后（位于全部形象底部）。
+    """
     gifs_dir = Path(gifs_dir)
     if not gifs_dir.is_dir():
         return []
@@ -139,7 +229,75 @@ def load_character_entries(gifs_dir: Path) -> list[dict[str, Any]]:
             }
         )
     entries.sort(key=lambda entry: (entry["number"], entry["file"]))
+    if custom_dir is not None:
+        entries.extend(load_custom_character_entries(custom_dir, {entry["file"] for entry in entries}))
     return entries
+
+
+def _unique_custom_path(directory: Path, file_name: str, reserved_names: set[str] | None = None) -> Path:
+    """自定义目录里重名（或与内置同名）时自动加序号，避免覆盖或歧义。"""
+    reserved = {name.lower() for name in (reserved_names or set())}
+    candidate = directory / file_name
+    if not candidate.exists() and candidate.name.lower() not in reserved:
+        return candidate
+    stem = candidate.stem[:100]
+    suffix = candidate.suffix
+    index = 2
+    while True:
+        candidate = directory / f"{stem}_{index}{suffix}"
+        if not candidate.exists() and candidate.name.lower() not in reserved:
+            return candidate
+        index += 1
+
+
+def load_favorites(path: Path) -> list[str]:
+    """读取收藏（置顶）列表，按最近喜欢在前排序。"""
+    try:
+        raw: Any = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if isinstance(raw, dict):
+        raw = raw.get("favorites")
+    if not isinstance(raw, list):
+        return []
+    favorites: list[str] = []
+    for item in raw:
+        if isinstance(item, str) and item and item not in favorites:
+            favorites.append(item)
+    return favorites
+
+
+def save_favorites(path: Path, favorites: list[str]) -> None:
+    try:
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temp = path.with_name(path.name + ".tmp")
+        temp.write_text(
+            json.dumps({"favorites": list(favorites)}, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        temp.replace(path)
+    except OSError:
+        pass
+
+
+def _add_button_icon(size: int = THUMBNAIL_SIZE) -> QPixmap:
+    pixmap = QPixmap(size, size)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    pen = QPen(QColor("#C78652"), 4)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    painter.setPen(pen)
+    painter.setBrush(QColor("#FFF1D6"))
+    inset = 14
+    painter.drawRoundedRect(inset, inset, size - inset * 2, size - inset * 2, 18, 18)
+    center = size / 2
+    arm = size * 0.18
+    painter.drawLine(QPointF(center - arm, center), QPointF(center + arm, center))
+    painter.drawLine(QPointF(center, center - arm), QPointF(center, center + arm))
+    painter.end()
+    return pixmap
 
 
 def character_thumbnail(path: Path, size: int = THUMBNAIL_SIZE) -> QPixmap:
@@ -173,12 +331,20 @@ class CharacterGalleryDialog(QDialog):
         entries: list[dict[str, Any]],
         current_file: str | None = None,
         parent: QWidget | None = None,
+        *,
+        custom_dir: Path | None = None,
+        favorites_path: Path | None = None,
     ):
         super().__init__(parent)
         self._entries = list(entries)
+        self._custom_dir = Path(custom_dir) if custom_dir is not None else user_characters_dir()
+        self._favorites_path = Path(favorites_path) if favorites_path is not None else user_favorites_path()
+        self._favorites = load_favorites(self._favorites_path)
         self.selected_character: Path | None = None
         self._current_file = current_file
         self._positioned = False
+        self._buttons: list[QToolButton] = []
+        self._current_button: QToolButton | None = None
         self.setWindowTitle("更换形象 · 全部形象")
         self.setModal(True)
         self.resize(748, 672)
@@ -188,11 +354,11 @@ class CharacterGalleryDialog(QDialog):
         layout.setContentsMargins(16, 14, 16, 14)
         layout.setSpacing(8)
 
-        title = QLabel(f"全部形象 · 共 {len(self._entries)} 个", self)
-        title.setObjectName("galleryTitle")
-        layout.addWidget(title)
+        self._title = QLabel(self)
+        self._title.setObjectName("galleryTitle")
+        layout.addWidget(self._title)
 
-        self._subtitle = QLabel(self._subtitle_text(), self)
+        self._subtitle = QLabel(self)
         self._subtitle.setObjectName("gallerySubtitle")
         layout.addWidget(self._subtitle)
 
@@ -205,20 +371,10 @@ class CharacterGalleryDialog(QDialog):
         grid.setContentsMargins(4, 4, 4, 4)
         grid.setHorizontalSpacing(8)
         grid.setVerticalSpacing(8)
-
-        self._buttons: list[QToolButton] = []
-        self._current_button: QToolButton | None = None
-        for index, entry in enumerate(self._entries):
-            is_current = entry["file"] == current_file
-            button = self._create_button(entry, is_current)
-            grid.addWidget(button, index // GALLERY_COLUMNS, index % GALLERY_COLUMNS)
-            self._buttons.append(button)
-            if is_current and self._current_button is None:
-                self._current_button = button
-        grid.setRowStretch(grid.rowCount(), 1)
-        grid.setColumnStretch(GALLERY_COLUMNS, 1)
         scroll.setWidget(container)
         self._scroll = scroll
+        self._container = container
+        self._grid = grid
         layout.addWidget(scroll, 1)
 
         footer = QHBoxLayout()
@@ -233,22 +389,95 @@ class CharacterGalleryDialog(QDialog):
         footer.addWidget(close_button)
         layout.addLayout(footer)
 
+        self._rebuild_grid()
+
+    def _ordered_entries(self) -> list[dict[str, Any]]:
+        """收藏（喜欢）的形象置顶，按最近喜欢在前；其余保持原顺序。"""
+        by_file = {entry["file"]: entry for entry in self._entries}
+        pinned: list[dict[str, Any]] = []
+        for name in self._favorites:
+            entry = by_file.get(name)
+            if entry is not None:
+                pinned.append(entry)
+        pinned_files = {entry["file"] for entry in pinned}
+        rest = [entry for entry in self._entries if entry["file"] not in pinned_files]
+        return pinned + rest
+
+    def _rebuild_grid(self) -> None:
+        while self._grid.count():
+            item = self._grid.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.setParent(None)
+                widget.deleteLater()
+        self._buttons = []
+        self._current_button = None
+        ordered = self._ordered_entries()
+        for index, entry in enumerate(ordered):
+            is_current = entry["file"] == self._current_file
+            button = self._create_button(entry, is_current)
+            self._grid.addWidget(button, index // GALLERY_COLUMNS, index % GALLERY_COLUMNS)
+            self._buttons.append(button)
+            if is_current and self._current_button is None:
+                self._current_button = button
+        add_index = len(ordered)
+        add_button = self._create_add_button()
+        self._grid.addWidget(add_button, add_index // GALLERY_COLUMNS, add_index % GALLERY_COLUMNS)
+        self._grid.setRowStretch(add_index // GALLERY_COLUMNS + 1, 1)
+        self._grid.setColumnStretch(GALLERY_COLUMNS, 1)
+        self._title.setText(f"全部形象 · 共 {len(self._entries)} 个")
+        self._subtitle.setText(self._subtitle_text())
+        self._container.adjustSize()
+
     def _create_button(self, entry: dict[str, Any], is_current: bool) -> QToolButton:
+        is_favorite = entry["file"] in self._favorites
         button = QToolButton(self)
         button.setProperty("characterFile", entry["file"])
         button.setProperty("current", bool(is_current))
+        button.setProperty("custom", bool(entry.get("custom")))
+        button.setProperty("favorite", is_favorite)
         button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
         button.setIcon(QIcon(character_thumbnail(entry["path"])))
         button.setIconSize(QSize(THUMBNAIL_SIZE, THUMBNAIL_SIZE))
         button.setText(entry["label"])
-        button.setToolTip(f"{entry['label']} · {entry['file']}")
+        tip = f"{entry['label']} · {entry['file']}"
+        if entry.get("custom"):
+            tip += "（自定义）"
+        if is_favorite:
+            tip += "（已喜欢，已置顶）"
+        button.setToolTip(tip)
         button.setFixedSize(CARD_WIDTH, CARD_HEIGHT)
         button.setCursor(Qt.CursorShape.PointingHandCursor)
         button.clicked.connect(lambda checked=False, path=entry["path"]: self._choose(path))
+
+        favorite = QToolButton(button)
+        favorite.setObjectName("favoriteButton")
+        favorite.setProperty("favoriteFor", entry["file"])
+        favorite.setProperty("favorite", is_favorite)
+        favorite.setFixedSize(22, 22)
+        favorite.move(CARD_WIDTH - 26, 4)
+        favorite.setCursor(Qt.CursorShape.PointingHandCursor)
+        favorite.setText("★" if is_favorite else "☆")
+        favorite.setToolTip("取消喜欢" if is_favorite else "喜欢并置顶")
+        favorite.clicked.connect(lambda checked=False, name=entry["file"]: self._toggle_favorite(name))
+        return button
+
+    def _create_add_button(self) -> QToolButton:
+        button = QToolButton(self)
+        button.setObjectName("galleryAddButton")
+        button.setProperty("galleryAdd", True)
+        button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+        button.setIcon(QIcon(_add_button_icon()))
+        button.setIconSize(QSize(THUMBNAIL_SIZE, THUMBNAIL_SIZE))
+        button.setText("添加自定义")
+        button.setToolTip("从电脑里选一张 GIF / PNG / JPG / WebP 图片，添加为自定义形象")
+        button.setFixedSize(CARD_WIDTH, CARD_HEIGHT)
+        button.setCursor(Qt.CursorShape.PointingHandCursor)
+        button.clicked.connect(self._on_add_clicked)
         return button
 
     def _subtitle_text(self) -> str:
-        text = "编号与确认图一致，点击卡片即可更换形象。"
+        text = "编号与确认图一致，点击卡片即可更换形象；点右上角 ☆ 喜欢后会置顶。"
         current_label = next(
             (entry["label"] for entry in self._entries if entry["file"] == self._current_file),
             None,
@@ -267,6 +496,8 @@ class CharacterGalleryDialog(QDialog):
         self._current_file = file_name
         for button in self._buttons:
             is_current = button.property("characterFile") == file_name
+            if is_current:
+                self._current_button = button
             if bool(button.property("current")) == is_current:
                 continue
             button.setProperty("current", is_current)
@@ -275,6 +506,65 @@ class CharacterGalleryDialog(QDialog):
             button.update()
         if self._subtitle is not None:
             self._subtitle.setText(self._subtitle_text())
+
+    def _toggle_favorite(self, file_name: str) -> None:
+        """点右上角星标：喜欢后置顶，再点取消喜欢恢复原位。"""
+        if file_name in self._favorites:
+            self._favorites.remove(file_name)
+        else:
+            self._favorites.insert(0, file_name)
+        save_favorites(self._favorites_path, self._favorites)
+        self._rebuild_grid()
+        bar = self._scroll.verticalScrollBar()
+        if bar is not None:
+            bar.setValue(0)
+
+    def _on_add_clicked(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "添加自定义形象",
+            str(Path.home()),
+            "图片 (*.gif *.png *.jpg *.jpeg *.webp)",
+        )
+        if path:
+            self.add_custom_character(Path(path))
+
+    def add_custom_character(self, source: Path) -> Path | None:
+        """把用户选择的图片复制到自定义目录，刷新图库并立即应用。"""
+        source = Path(source)
+        if not source.is_file() or not is_supported_character_file(source.name):
+            QMessageBox.warning(self, "添加自定义形象", "请选择 GIF、PNG、JPG 或 WebP 图片。")
+            return None
+        try:
+            if source.stat().st_size > MAX_CUSTOM_CHARACTER_BYTES:
+                QMessageBox.warning(self, "添加自定义形象", "图片太大了（最大 25 MB），换一张小一点的吧。")
+                return None
+        except OSError:
+            QMessageBox.warning(self, "添加自定义形象", "读不到这个文件，换一张试试。")
+            return None
+        reader = QImageReader(str(source))
+        reader.setAutoTransform(True)
+        if not reader.canRead():
+            QMessageBox.warning(self, "添加自定义形象", "这个图片无法读取，换一张试试。")
+            return None
+        reserved = {entry["file"] for entry in self._entries if not entry.get("custom")}
+        reserved_lower = {name.lower() for name in reserved}
+        try:
+            self._custom_dir.mkdir(parents=True, exist_ok=True)
+            if source.parent.resolve() == self._custom_dir.resolve() and source.name.lower() not in reserved_lower:
+                target = source
+            else:
+                target = _unique_custom_path(self._custom_dir, source.name, reserved)
+                shutil.copy2(source, target)
+        except OSError as exc:
+            QMessageBox.warning(self, "添加自定义形象", f"保存自定义形象失败：{exc}")
+            return None
+        builtin = [entry for entry in self._entries if not entry.get("custom")]
+        self._entries = builtin + load_custom_character_entries(self._custom_dir, reserved)
+        self._rebuild_grid()
+        self._choose(target)
+        self._reveal_current_character()
+        return target
 
     def _reveal_current_character(self) -> None:
         button = self._current_button
