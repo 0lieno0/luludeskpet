@@ -278,6 +278,84 @@ class CustomCharacterGalleryTests(unittest.TestCase):
             finally:
                 dialog.close()
 
+
+    def test_add_multiple_custom_characters_batch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            custom = Path(tmp) / "characters"
+            favorites = Path(tmp) / "favorites.json"
+            sources = [
+                write_test_image(Path(tmp) / "wx_01.png", "#FF8800"),
+                write_test_image(Path(tmp) / "wx_02.png", "#00AAFF"),
+                write_test_image(Path(tmp) / "wx_03.png", "#44CC88"),
+            ]
+            dialog = self.make_dialog(custom, favorites, load_character_entries(self.gifs_dir, custom))
+            chosen = []
+            dialog.characterChosen.connect(chosen.append)
+            try:
+                targets = dialog.add_custom_characters(sources)
+                self.assertEqual([target.name for target in targets], ["wx_01.png", "wx_02.png", "wx_03.png"])
+                for target in targets:
+                    self.assertTrue(target.is_file())
+                self.assertEqual(len(dialog._entries), 141)
+                self.assertEqual(
+                    [entry["label"] for entry in dialog._entries[-3:]],
+                    ["自定义1", "自定义2", "自定义3"],
+                )
+                # 批量导入只应用第一张，图库只刷新一次
+                self.assertEqual(dialog.selected_character, targets[0])
+                self.assertEqual(chosen, [str(targets[0])])
+                self.assertIn("共 141 个", dialog._title.text())
+                self.assertEqual(dialog._buttons[-1].property("characterFile"), "wx_03.png")
+                add_buttons = [
+                    button for button in dialog.findChildren(QToolButton) if button.property("galleryAdd")
+                ]
+                self.assertIs(dialog._grid.itemAt(dialog._grid.count() - 1).widget(), add_buttons[0])
+            finally:
+                dialog.close()
+
+    def test_add_custom_characters_skips_invalid_and_summarizes_warning(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            custom = Path(tmp) / "characters"
+            favorites = Path(tmp) / "favorites.json"
+            good_a = write_test_image(Path(tmp) / "ok_1.png", "#FF8800")
+            good_b = write_test_image(Path(tmp) / "ok_2.png", "#00AAFF")
+            bad_ext = Path(tmp) / "note.txt"
+            bad_ext.write_text("hi", encoding="utf-8")
+            broken = Path(tmp) / "broken.png"
+            broken.write_bytes(b"not an image")
+            dialog = self.make_dialog(custom, favorites, load_character_entries(self.gifs_dir, custom))
+            try:
+                with mock.patch("lulu_pet.character_gallery.QMessageBox.warning") as warn:
+                    added = dialog.add_custom_characters([good_a, bad_ext, broken, good_b])
+                self.assertEqual([path.name for path in added], ["ok_1.png", "ok_2.png"])
+                self.assertEqual(warn.call_count, 1)
+                message = warn.call_args[0][2]
+                self.assertIn("2 个文件没能添加", message)
+                self.assertEqual(len(dialog._entries), 140)
+                self.assertEqual([entry["file"] for entry in dialog._entries[-2:]], ["ok_1.png", "ok_2.png"])
+            finally:
+                dialog.close()
+
+    def test_add_button_dialog_allows_multi_selection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            custom = Path(tmp) / "characters"
+            favorites = Path(tmp) / "favorites.json"
+            first = write_test_image(Path(tmp) / "a.png", "#FF8800")
+            second = write_test_image(Path(tmp) / "b.png", "#00AAFF")
+            dialog = self.make_dialog(custom, favorites, load_character_entries(self.gifs_dir, custom))
+            try:
+                with mock.patch(
+                    "lulu_pet.character_gallery.QFileDialog.getOpenFileNames",
+                    return_value=([str(first), str(second)], "图片 (*.gif *.png)"),
+                ) as picker:
+                    dialog._on_add_clicked()
+                self.assertEqual(picker.call_count, 1)
+                self.assertEqual(len(dialog._entries), 140)
+                self.assertEqual([entry["file"] for entry in dialog._entries[-2:]], ["a.png", "b.png"])
+                self.assertEqual(dialog.selected_character, custom / "a.png")
+            finally:
+                dialog.close()
+
     def test_favorite_pins_to_top_and_persists(self):
         with tempfile.TemporaryDirectory() as tmp:
             custom = Path(tmp) / "characters"
