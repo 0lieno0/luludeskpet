@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import time
 from pathlib import Path
 from typing import Any
 
@@ -445,6 +446,13 @@ def _add_button_icon(size: int = THUMBNAIL_SIZE) -> QPixmap:
     return pixmap
 
 
+def forget_character_thumbnail(path: Path) -> None:
+    """删除自定义形象后清掉缩略图缓存，避免同名文件再次导入时仍显示旧图。"""
+    prefix = f"{path}:"
+    for key in [key for key in _THUMBNAIL_CACHE if key.startswith(prefix)]:
+        _THUMBNAIL_CACHE.pop(key, None)
+
+
 def character_thumbnail(path: Path, size: int = THUMBNAIL_SIZE) -> QPixmap:
     key = f"{path}:{size}"
     cached = _THUMBNAIL_CACHE.get(key)
@@ -845,7 +853,8 @@ class CharacterGalleryDialog(QDialog):
             delete.setProperty("hoverFor", entry["file"])
             delete.installEventFilter(self)
             delete.setFixedSize(22, 22)
-            delete.move(4, 4)
+            # 删除按钮放在喜欢（心形）下方，同一列右对齐。
+            delete.move(CARD_WIDTH - 26, 4 + 22 + 4)
             delete.setCursor(Qt.CursorShape.PointingHandCursor)
             delete.setText("×")
             delete.setToolTip(f"删除自定义形象「{entry['label']}」")
@@ -885,7 +894,7 @@ class CharacterGalleryDialog(QDialog):
     def _subtitle_text(self) -> str:
         text = (
             "点击卡片即可换形象；悬停卡片点右上角 ♥ 喜欢并置顶（金边+「置顶」标），"
-            "顶部「我的置顶」可点头像或自动轮播；自定义形象悬停左上角 × 删除（二次确认）。"
+            "顶部「我的置顶」可点头像或自动轮播；自定义形象悬停心形下方的 × 删除（二次确认）。"
         )
         current_label = next(
             (entry["label"] for entry in self._entries if entry["file"] == self._current_file),
@@ -973,7 +982,7 @@ class CharacterGalleryDialog(QDialog):
         return added
 
     def delete_custom_character(self, file_name: str, *, confirm: bool = True) -> bool:
-        """删除自定义形象：移除文件、收藏记录并重建网格；删的是当前形象则回退默认形象。"""
+        """删除自定义形象：先把当前形象切走释放文件，再删文件/收藏记录并重建网格。"""
         entry = next(
             (item for item in self._entries if item["file"] == file_name and item.get("custom")),
             None,
@@ -982,20 +991,11 @@ class CharacterGalleryDialog(QDialog):
             return False
         if confirm and not self._confirm_delete(entry["label"]):
             return False
-        try:
-            Path(entry["path"]).unlink()
-        except OSError as exc:
-            QMessageBox.warning(self, "删除自定义形象", f"删除失败：{exc}")
-            return False
-        if file_name in self._favorites:
-            self._favorites.remove(file_name)
-            save_favorites(self._favorites_path, self._favorites)
+        path = Path(entry["path"])
         removed_current = self._current_file == file_name
         builtin = [item for item in self._entries if not item.get("custom")]
-        reserved = {item["file"] for item in builtin}
-        self._entries = builtin + load_custom_character_entries(self._custom_dir, reserved)
-        self._rebuild_grid()
         if removed_current:
+            # 先切回默认形象让桌宠释放正在播放的 GIF，Windows 上才能正常删除文件。
             fallback = self._fallback_character
             if fallback is None or not fallback.is_file():
                 fallback = next(
@@ -1011,9 +1011,41 @@ class CharacterGalleryDialog(QDialog):
             else:
                 self._current_file = None
                 self._mark_current("")
-        else:
-            self._mark_current(self._current_file or "")
+        try:
+            self._remove_character_file(path)
+        except OSError as exc:
+            if removed_current and path.is_file():
+                self._choose(path)
+            QMessageBox.warning(
+                self,
+                "删除自定义形象",
+                f"删除失败：{exc}\n\n如果图片正被其他程序打开，请先关闭后再试。",
+            )
+            return False
+        forget_character_thumbnail(path)
+        if file_name in self._favorites:
+            self._favorites.remove(file_name)
+            save_favorites(self._favorites_path, self._favorites)
+        reserved = {item["file"] for item in builtin}
+        self._entries = builtin + load_custom_character_entries(self._custom_dir, reserved)
+        self._rebuild_grid()
+        self._mark_current(self._current_file or "")
         return True
+
+    @staticmethod
+    def _remove_character_file(path: Path, attempts: int = 4) -> None:
+        """移除自定义形象文件；被短暂占用（索引/杀毒）时稍等重试。"""
+        for index in range(attempts):
+            try:
+                path.unlink()
+                return
+            except FileNotFoundError:
+                return
+            except PermissionError:
+                if index == attempts - 1:
+                    raise
+                QApplication.processEvents()
+                time.sleep(0.12)
 
     def _confirm_delete(self, label: str) -> bool:
         """删除二次确认：弹窗默认停在「取消」，只有明确点「删除」才返回 True。"""

@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -123,56 +124,60 @@ class CharacterGalleryTests(unittest.TestCase):
     def test_gallery_menu_entry_applies_each_choice_live(self):
         from PySide6.QtCore import QObject, Signal
 
-        window = PetWindow(PetController(AssetManager(None)), default_settings())
-        original_dialog = CharacterGalleryDialog
-        calls = []
-        created = []
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            # 隔离真实用户的自定义形象目录，避免测试结果随用户数据变化。
+            empty_custom = Path(tmp) / "characters"
+            with mock.patch("lulu_pet.pet_window.user_characters_dir", return_value=empty_custom):
+                window = PetWindow(PetController(AssetManager(None)), default_settings())
+                original_dialog = CharacterGalleryDialog
+                calls = []
+                created = []
 
-        class StubDialog(QObject):
-            characterChosen = Signal(str)
+                class StubDialog(QObject):
+                    characterChosen = Signal(str)
 
-            def __init__(
-                self,
-                entries,
-                current_file=None,
-                parent=None,
-                *,
-                custom_dir=None,
-                fallback_character=None,
-                rotate_enabled=False,
-                rotate_seconds=10,
-            ):
-                super().__init__()
-                calls.append(current_file)
-                self.selected_character = None
-                created.append(self)
+                    def __init__(
+                        self,
+                        entries,
+                        current_file=None,
+                        parent=None,
+                        *,
+                        custom_dir=None,
+                        fallback_character=None,
+                        rotate_enabled=False,
+                        rotate_seconds=10,
+                    ):
+                        super().__init__()
+                        calls.append(current_file)
+                        self.selected_character = None
+                        created.append(self)
 
-            def exec(self):
-                # 模拟用户依次点了两张卡片再关闭（图库全程不自动关闭）
-                for name in ("640 (81).gif", "640 (1).gif"):
-                    self.selected_character = CharacterGalleryTests.gifs_dir / name
-                    self.characterChosen.emit(str(self.selected_character))
-                return int(QDialog.DialogCode.Accepted)
+                    def exec(self):
+                        # 模拟用户依次点了两张卡片再关闭（图库全程不自动关闭）
+                        for name in ("640 (81).gif", "640 (1).gif"):
+                            self.selected_character = CharacterGalleryTests.gifs_dir / name
+                            self.characterChosen.emit(str(self.selected_character))
+                        return int(QDialog.DialogCode.Accepted)
 
-        try:
-            change_menu = submenu_by_text(window.context_menu(), "更换形象")
-            self.assertIn("全部形象（138个）…", [action.text() for action in change_menu.actions()])
+                try:
+                    change_menu = submenu_by_text(window.context_menu(), "更换形象")
+                    self.assertIn("全部形象（138个）…", [action.text() for action in change_menu.actions()])
 
-            import lulu_pet.pet_window as pet_window_module
+                    import lulu_pet.pet_window as pet_window_module
 
-            pet_window_module.CharacterGalleryDialog = StubDialog
-            window.open_character_gallery()
+                    pet_window_module.CharacterGalleryDialog = StubDialog
+                    window.open_character_gallery()
 
-            self.assertEqual(calls, ["qq_lulu_12.gif"])
-            self.assertEqual(len(created), 1)
-            # 连续点选两次，每次都即时生效，最终停在最后选的那张
-            self.assertEqual(window._character_assets["body"].name, "640 (1).gif")
-        finally:
-            import lulu_pet.pet_window as pet_window_module
+                    self.assertEqual(calls, ["qq_lulu_12.gif"])
+                    self.assertEqual(len(created), 1)
+                    # 连续点选两次，每次都即时生效，最终停在最后选的那张
+                    self.assertEqual(window._character_assets["body"].name, "640 (1).gif")
+                finally:
+                    import lulu_pet.pet_window as pet_window_module
 
-            pet_window_module.CharacterGalleryDialog = original_dialog
-            self.assertIs(pet_window_module.CharacterGalleryDialog, original_dialog)
-            window.close()
+                    pet_window_module.CharacterGalleryDialog = original_dialog
+                    self.assertIs(pet_window_module.CharacterGalleryDialog, original_dialog)
+                    window.close()
 
 class CustomCharacterGalleryTests(unittest.TestCase):
     @classmethod
@@ -619,6 +624,108 @@ class CustomCharacterGalleryTests(unittest.TestCase):
                 self.assertFalse(target.exists())
             finally:
                 dialog.close()
+
+    def test_custom_card_delete_button_sits_in_same_column_below_favorite(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            custom = Path(tmp) / "characters"
+            favorites = Path(tmp) / "favorites.json"
+            write_test_image(custom / "mine.png", "#FF8800")
+            dialog = self.make_dialog(custom, favorites, load_character_entries(self.gifs_dir, custom))
+            try:
+                heart = self.favorite_button_for(dialog, "mine.png")
+                delete = next(
+                    button
+                    for button in dialog.findChildren(QToolButton)
+                    if button.objectName() == "deleteButton" and button.property("deleteFor") == "mine.png"
+                )
+                self.assertEqual(delete.x(), heart.x())
+                self.assertEqual(delete.geometry().right(), heart.geometry().right())
+                self.assertGreaterEqual(delete.y(), heart.y() + heart.height())
+                self.assertLessEqual(delete.geometry().bottom(), CARD_HEIGHT)
+                self.assertIn("心形下方", dialog._subtitle.text())
+            finally:
+                dialog.close()
+
+    def test_delete_failure_keeps_entry_and_restores_current_character(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            custom = Path(tmp) / "characters"
+            favorites = Path(tmp) / "favorites.json"
+            mine = write_test_image(custom / "mine.png", "#FF8800")
+            fallback = self.gifs_dir / "qq_lulu_12.gif"
+            dialog = CharacterGalleryDialog(
+                load_character_entries(self.gifs_dir, custom),
+                current_file="mine.png",
+                custom_dir=custom,
+                favorites_path=favorites,
+                fallback_character=fallback,
+            )
+            chosen = []
+            dialog.characterChosen.connect(chosen.append)
+            try:
+                with mock.patch.object(
+                    CharacterGalleryDialog,
+                    "_remove_character_file",
+                    side_effect=PermissionError("另一个程序正在使用此文件"),
+                ), mock.patch("lulu_pet.character_gallery.QMessageBox.warning") as warn:
+                    self.assertFalse(dialog.delete_custom_character("mine.png", confirm=False))
+                self.assertEqual(warn.call_count, 1)
+                self.assertTrue(mine.exists())
+                self.assertEqual([entry["file"] for entry in dialog._entries if entry.get("custom")], ["mine.png"])
+                self.assertEqual(dialog._current_file, "mine.png")
+                self.assertEqual(chosen, [str(fallback), str(mine)])
+                self.assertEqual(dialog._entries[-1]["label"], "自定义1")
+            finally:
+                dialog.close()
+
+    def test_playing_custom_gif_does_not_lock_file_for_deletion(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            custom = Path(tmp) / "characters"
+            custom.mkdir()
+            mine = custom / "mine.gif"
+            shutil.copy2(self.gifs_dir / "640 (1).gif", mine)
+            window = PetWindow(PetController(AssetManager(None)), default_settings())
+            try:
+                window._set_body_character(mine, save=False)
+                self.assertIsNotNone(window._movie)
+                self.assertTrue(window._movie.isValid())
+                QApplication.processEvents()
+                # 正在播放时也能删掉文件（内存 QBuffer 播放，不占用文件句柄）。
+                mine.unlink()
+                self.assertFalse(mine.exists())
+            finally:
+                window.close()
+
+    def test_delete_current_playing_custom_gif_switches_pet_and_removes_file(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            custom = Path(tmp) / "characters"
+            favorites = Path(tmp) / "favorites.json"
+            mine = custom / "mine.gif"
+            custom.mkdir()
+            shutil.copy2(self.gifs_dir / "640 (1).gif", mine)
+            window = PetWindow(PetController(AssetManager(None)), default_settings())
+            try:
+                fallback = self.gifs_dir / "qq_lulu_12.gif"
+                window._set_body_character(mine, save=False)
+                dialog = CharacterGalleryDialog(
+                    load_character_entries(self.gifs_dir, custom),
+                    current_file="mine.gif",
+                    parent=window,
+                    custom_dir=custom,
+                    favorites_path=favorites,
+                    fallback_character=fallback,
+                )
+                dialog.characterChosen.connect(window._apply_gallery_character)
+                try:
+                    self.assertTrue(dialog.delete_custom_character("mine.gif", confirm=False))
+                    self.assertFalse(mine.exists())
+                    self.assertEqual(window._character_assets["body"], fallback)
+                    self.assertEqual(window.settings.character_file, "qq_lulu_12.gif")
+                    self.assertEqual(dialog._current_file, "qq_lulu_12.gif")
+                    self.assertEqual([entry for entry in dialog._entries if entry.get("custom")], [])
+                finally:
+                    dialog.close()
+            finally:
+                window.close()
 
 
     def test_shelf_lists_favorites_in_order_and_click_switches(self):
