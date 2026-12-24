@@ -14,7 +14,7 @@ from PySide6.QtWidgets import QApplication, QDialog, QMenu, QMessageBox, QWidget
 
 from . import __version__
 from .bubble import BubbleWidget
-from .character_gallery import CharacterGalleryDialog, load_character_entries
+from .character_gallery import CharacterGalleryDialog, load_character_entries, migrate_legacy_gallery_data
 from .contract_dialog import ContractDialog
 from .controller import PetController
 from .focus_records import FocusRecord, FocusRecordStore
@@ -436,6 +436,7 @@ class PetWindow(QWidget):
         for label in EXTRA_CHARACTER_GIFS:
             change_menu.addAction(label, lambda checked=False, label=label: self.show_extra_character(label))
         change_menu.addSeparator()
+        migrate_legacy_gallery_data()
         gallery_entries = load_character_entries(
             resource_path("assets", "lulu_transparent_gifs"),
             user_characters_dir(),
@@ -448,6 +449,7 @@ class PetWindow(QWidget):
         return change_menu
 
     def open_character_gallery(self) -> None:
+        migrate_legacy_gallery_data()
         custom_dir = user_characters_dir()
         entries = load_character_entries(resource_path("assets", "lulu_transparent_gifs"), custom_dir)
         if not entries:
@@ -457,6 +459,7 @@ class PetWindow(QWidget):
             current_file=self._character_assets["body"].name,
             parent=self,
             custom_dir=custom_dir,
+            fallback_character=self._default_character_asset,
         )
         # 点选卡片时即时换形象，图库窗口保持打开，可连续切换；关闭窗口用右上角 × 或「关闭」按钮。
         dialog.characterChosen.connect(self._apply_gallery_character)
@@ -762,7 +765,7 @@ class PetWindow(QWidget):
             candidate = gifs_dir / name
             if candidate.is_file():
                 return candidate
-            # 用户自定义形象存在用户数据目录里，升级覆盖程序不会丢。
+            # 用户自定义形象保存在桌宠目录的 config 下，升级覆盖程序不会丢。
             custom_candidate = user_characters_dir() / name
             if custom_candidate.is_file():
                 return custom_candidate

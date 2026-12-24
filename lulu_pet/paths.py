@@ -54,10 +54,20 @@ def user_lan_store_path() -> Path:
 
 
 def user_characters_dir() -> Path:
-    """用户自行添加的自定义形象目录，放在用户数据目录下，升级覆盖程序不会丢。"""
-    return user_data_dir() / "characters"
+    """用户自行添加的自定义形象目录，放在桌宠目录内的 config 下（不占 C 盘用户目录），升级覆盖时保留。"""
+    return resource_path("config", "characters")
 
 
 def user_favorites_path() -> Path:
-    """收藏（置顶）的形象列表，同样放在用户数据目录下。"""
+    """收藏（置顶）的形象列表，与自定义形象一起放在桌宠目录 config 下。"""
+    return resource_path("config") / "character_favorites.json"
+
+
+def legacy_user_characters_dir() -> Path:
+    """旧版本把自定义形象放在用户数据目录（%APPDATA%），仅用于把旧数据迁到桌宠目录。"""
+    return user_data_dir() / "characters"
+
+
+def legacy_user_favorites_path() -> Path:
+    """旧版本收藏文件放在用户数据目录，仅用于把旧数据迁到桌宠目录。"""
     return user_data_dir() / "character_favorites.json"

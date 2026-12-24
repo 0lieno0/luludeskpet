@@ -9,7 +9,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QImage
-from PySide6.QtWidgets import QApplication, QDialog, QToolButton
+from PySide6.QtWidgets import QApplication, QDialog, QMessageBox, QToolButton
 
 from lulu_pet.assets import AssetManager
 from lulu_pet.character_gallery import (
@@ -18,14 +18,17 @@ from lulu_pet.character_gallery import (
     CharacterGalleryDialog,
     load_character_entries,
     load_custom_character_entries,
+    load_favorites,
+    migrate_legacy_gallery_data,
 )
 from lulu_pet.controller import PetController
 from lulu_pet.pet_window import PetWindow
-from lulu_pet.paths import resource_path
+from lulu_pet.paths import resource_path, user_characters_dir, user_favorites_path
 from tests.test_menus import default_settings, submenu_by_text
 
 
 def write_test_image(path: Path, color: str = "#FF8800", size: int = 32) -> Path:
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
     image = QImage(size, size, QImage.Format.Format_ARGB32)
     image.fill(QColor(color))
     assert image.save(str(path))
@@ -127,7 +130,7 @@ class CharacterGalleryTests(unittest.TestCase):
         class StubDialog(QObject):
             characterChosen = Signal(str)
 
-            def __init__(self, entries, current_file=None, parent=None, *, custom_dir=None):
+            def __init__(self, entries, current_file=None, parent=None, *, custom_dir=None, fallback_character=None):
                 super().__init__()
                 calls.append(current_file)
                 self.selected_character = None
@@ -440,6 +443,123 @@ class CustomCharacterGalleryTests(unittest.TestCase):
                     self.assertIn("全部形象（139个）…", [action.text() for action in change_menu.actions()])
                 finally:
                     window.close()
+
+    def test_gallery_paths_live_in_pet_config_not_appdata(self):
+        self.assertEqual(user_characters_dir(), resource_path("config") / "characters")
+        self.assertEqual(user_favorites_path(), resource_path("config") / "character_favorites.json")
+        self.assertNotIn("AppData", str(user_characters_dir()))
+        self.assertNotIn("AppData", str(user_favorites_path()))
+
+    def test_legacy_appdata_gallery_data_migrates_into_pet_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            old_chars = Path(tmp) / "appdata" / "characters"
+            old_favs = Path(tmp) / "appdata" / "character_favorites.json"
+            new_chars = Path(tmp) / "petdir" / "config" / "characters"
+            new_favs = Path(tmp) / "petdir" / "config" / "character_favorites.json"
+            write_test_image(old_chars / "old.png", "#FF8800")
+            old_favs.write_text(json.dumps({"favorites": ["old.png"]}), encoding="utf-8")
+            with mock.patch(
+                "lulu_pet.character_gallery.legacy_user_characters_dir", return_value=old_chars
+            ), mock.patch(
+                "lulu_pet.character_gallery.legacy_user_favorites_path", return_value=old_favs
+            ), mock.patch(
+                "lulu_pet.character_gallery.user_characters_dir", return_value=new_chars
+            ), mock.patch(
+                "lulu_pet.character_gallery.user_favorites_path", return_value=new_favs
+            ):
+                migrate_legacy_gallery_data()
+                self.assertTrue((new_chars / "old.png").is_file())
+                self.assertEqual((new_chars / "old.png").read_bytes(), (old_chars / "old.png").read_bytes())
+                self.assertEqual(load_favorites(new_favs), ["old.png"])
+                # 已有新数据时不覆盖
+                (new_chars / "old.png").write_bytes(b"newer")
+                migrate_legacy_gallery_data()
+                self.assertEqual((new_chars / "old.png").read_bytes(), b"newer")
+
+    def test_delete_custom_character_removes_file_renumbers_and_clears_favorite(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            custom = Path(tmp) / "characters"
+            favorites = Path(tmp) / "favorites.json"
+            first = write_test_image(custom / "a.png", "#FF8800")
+            second = write_test_image(custom / "b.png", "#00AAFF")
+            dialog = self.make_dialog(custom, favorites, load_character_entries(self.gifs_dir, custom))
+            chosen = []
+            dialog.characterChosen.connect(chosen.append)
+            try:
+                self.favorite_button_for(dialog, "b.png").click()
+                self.assertEqual(dialog._buttons[0].property("characterFile"), "b.png")
+                self.assertTrue(dialog.delete_custom_character("b.png", confirm=False))
+                self.assertFalse(second.exists())
+                self.assertTrue(first.exists())
+                self.assertEqual([entry["file"] for entry in dialog._entries[-1:]], ["a.png"])
+                self.assertEqual(dialog._entries[-1]["label"], "自定义1")
+                self.assertNotIn("b.png", dialog._favorites)
+                self.assertEqual(load_favorites(favorites), [])
+                self.assertEqual(chosen, [])
+                delete_buttons = [
+                    button
+                    for button in dialog.findChildren(QToolButton)
+                    if button.objectName() == "deleteButton"
+                ]
+                self.assertEqual(len(delete_buttons), 1)
+                self.assertEqual(delete_buttons[0].property("deleteFor"), "a.png")
+            finally:
+                dialog.close()
+
+    def test_delete_current_custom_character_falls_back_to_default(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            custom = Path(tmp) / "characters"
+            favorites = Path(tmp) / "favorites.json"
+            keep = write_test_image(custom / "keep.png", "#00AAFF")
+            target = write_test_image(custom / "mine.png", "#FF8800")
+            fallback = self.gifs_dir / "qq_lulu_12.gif"
+            dialog = CharacterGalleryDialog(
+                load_character_entries(self.gifs_dir, custom),
+                current_file="mine.png",
+                custom_dir=custom,
+                favorites_path=favorites,
+                fallback_character=fallback,
+            )
+            chosen = []
+            dialog.characterChosen.connect(chosen.append)
+            try:
+                self.assertTrue(dialog.delete_custom_character("mine.png", confirm=False))
+                self.assertFalse(target.exists())
+                self.assertTrue(keep.exists())
+                self.assertEqual(chosen, [str(fallback)])
+                self.assertEqual(dialog.selected_character, fallback)
+                self.assertEqual(dialog._current_file, "qq_lulu_12.gif")
+                current = next(
+                    button
+                    for button in dialog._buttons
+                    if button.property("characterFile") == "qq_lulu_12.gif"
+                )
+                self.assertTrue(current.property("current"))
+            finally:
+                dialog.close()
+
+    def test_delete_custom_character_requires_confirmation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            custom = Path(tmp) / "characters"
+            favorites = Path(tmp) / "favorites.json"
+            target = write_test_image(custom / "mine.png", "#FF8800")
+            dialog = self.make_dialog(custom, favorites, load_character_entries(self.gifs_dir, custom))
+            try:
+                with mock.patch(
+                    "lulu_pet.character_gallery.QMessageBox.question",
+                    return_value=QMessageBox.StandardButton.No,
+                ) as ask:
+                    self.assertFalse(dialog.delete_custom_character("mine.png"))
+                self.assertEqual(ask.call_count, 1)
+                self.assertTrue(target.exists())
+                with mock.patch(
+                    "lulu_pet.character_gallery.QMessageBox.question",
+                    return_value=QMessageBox.StandardButton.Yes,
+                ):
+                    self.assertTrue(dialog.delete_custom_character("mine.png"))
+                self.assertFalse(target.exists())
+            finally:
+                dialog.close()
 
 
 if __name__ == "__main__":

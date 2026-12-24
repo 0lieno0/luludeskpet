@@ -14,3 +14,6 @@ config/*_records.json
 config/lan.json
 config/lan.json.tmp
 .lulu_updates/
+config/character_favorites.json
+config/character_favorites.json.tmp
+config/characters/

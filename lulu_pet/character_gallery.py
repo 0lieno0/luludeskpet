@@ -22,7 +22,12 @@ from PySide6.QtWidgets import (
 )
 
 from .models import is_supported_character_file
-from .paths import user_characters_dir, user_favorites_path
+from .paths import (
+    legacy_user_characters_dir,
+    legacy_user_favorites_path,
+    user_characters_dir,
+    user_favorites_path,
+)
 
 
 GALLERY_COLUMNS = 6
@@ -109,6 +114,20 @@ QToolButton#favoriteButton[favorite="true"] {
     background-color: #FFE3B0;
     color: #D98E2B;
     border-color: #D9A441;
+}
+QToolButton#deleteButton {
+    background-color: rgba(255, 248, 232, 220);
+    color: #B9A188;
+    border: 1px solid #E7CFA6;
+    border-radius: 11px;
+    font-size: 13px;
+    font-weight: 700;
+    padding: 0;
+}
+QToolButton#deleteButton:hover {
+    background-color: #FFDAD0;
+    border-color: #D97757;
+    color: #B7432B;
 }
 QScrollBar:vertical {
     background: #F5E3C2;
@@ -281,6 +300,23 @@ def save_favorites(path: Path, favorites: list[str]) -> None:
         pass
 
 
+def migrate_legacy_gallery_data() -> None:
+    """把旧版放在用户数据目录（%APPDATA%）的自定义形象和喜欢记录迁到桌宠目录 config 下。"""
+    old_chars = legacy_user_characters_dir()
+    new_chars = user_characters_dir()
+    if old_chars != new_chars and old_chars.is_dir() and not new_chars.is_dir():
+        try:
+            shutil.copytree(old_chars, new_chars)
+        except OSError:
+            pass
+    old_favorites = legacy_user_favorites_path()
+    new_favorites = user_favorites_path()
+    if old_favorites != new_favorites and old_favorites.is_file() and not new_favorites.is_file():
+        favorites = load_favorites(old_favorites)
+        if favorites:
+            save_favorites(new_favorites, favorites)
+
+
 def _add_button_icon(size: int = THUMBNAIL_SIZE) -> QPixmap:
     pixmap = QPixmap(size, size)
     pixmap.fill(Qt.GlobalColor.transparent)
@@ -334,11 +370,15 @@ class CharacterGalleryDialog(QDialog):
         *,
         custom_dir: Path | None = None,
         favorites_path: Path | None = None,
+        fallback_character: Path | None = None,
     ):
         super().__init__(parent)
+        if custom_dir is None and favorites_path is None:
+            migrate_legacy_gallery_data()
         self._entries = list(entries)
         self._custom_dir = Path(custom_dir) if custom_dir is not None else user_characters_dir()
         self._favorites_path = Path(favorites_path) if favorites_path is not None else user_favorites_path()
+        self._fallback_character = Path(fallback_character) if fallback_character is not None else None
         self._favorites = load_favorites(self._favorites_path)
         self.selected_character: Path | None = None
         self._current_file = current_file
@@ -460,6 +500,17 @@ class CharacterGalleryDialog(QDialog):
         favorite.setText("★" if is_favorite else "☆")
         favorite.setToolTip("取消喜欢" if is_favorite else "喜欢并置顶")
         favorite.clicked.connect(lambda checked=False, name=entry["file"]: self._toggle_favorite(name))
+
+        if entry.get("custom"):
+            delete = QToolButton(button)
+            delete.setObjectName("deleteButton")
+            delete.setProperty("deleteFor", entry["file"])
+            delete.setFixedSize(22, 22)
+            delete.move(4, 4)
+            delete.setCursor(Qt.CursorShape.PointingHandCursor)
+            delete.setText("×")
+            delete.setToolTip(f"删除自定义形象「{entry['label']}」")
+            delete.clicked.connect(lambda checked=False, name=entry["file"]: self.delete_custom_character(name))
         return button
 
     def _create_add_button(self) -> QToolButton:
@@ -477,7 +528,7 @@ class CharacterGalleryDialog(QDialog):
         return button
 
     def _subtitle_text(self) -> str:
-        text = "编号与确认图一致，点击卡片即可更换形象；点右上角 ☆ 喜欢后会置顶；底部「添加自定义」可多选一次导入整套表情。"
+        text = "编号与确认图一致，点击卡片即可更换形象；点右上角 ☆ 喜欢后会置顶；底部「添加自定义」可多选导入，自定义形象左上角 × 可删除。"
         current_label = next(
             (entry["label"] for entry in self._entries if entry["file"] == self._current_file),
             None,
@@ -561,6 +612,57 @@ class CharacterGalleryDialog(QDialog):
             self._choose(added[0])
             self._reveal_current_character()
         return added
+
+    def delete_custom_character(self, file_name: str, *, confirm: bool = True) -> bool:
+        """删除自定义形象：移除文件、收藏记录并重建网格；删的是当前形象则回退默认形象。"""
+        entry = next(
+            (item for item in self._entries if item["file"] == file_name and item.get("custom")),
+            None,
+        )
+        if entry is None:
+            return False
+        if confirm:
+            answer = QMessageBox.question(
+                self,
+                "删除自定义形象",
+                f"确定删除自定义形象「{entry['label']}」吗？\n原文件会从桌宠目录中移除，无法恢复。",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return False
+        try:
+            Path(entry["path"]).unlink()
+        except OSError as exc:
+            QMessageBox.warning(self, "删除自定义形象", f"删除失败：{exc}")
+            return False
+        if file_name in self._favorites:
+            self._favorites.remove(file_name)
+            save_favorites(self._favorites_path, self._favorites)
+        removed_current = self._current_file == file_name
+        builtin = [item for item in self._entries if not item.get("custom")]
+        reserved = {item["file"] for item in builtin}
+        self._entries = builtin + load_custom_character_entries(self._custom_dir, reserved)
+        self._rebuild_grid()
+        if removed_current:
+            fallback = self._fallback_character
+            if fallback is None or not fallback.is_file():
+                fallback = next(
+                    (
+                        Path(item["path"])
+                        for item in builtin
+                        if Path(item["path"]).is_file()
+                    ),
+                    None,
+                )
+            if fallback is not None:
+                self._choose(fallback)
+            else:
+                self._current_file = None
+                self._mark_current("")
+        else:
+            self._mark_current(self._current_file or "")
+        return True
 
     def _copy_custom_character(
         self,
