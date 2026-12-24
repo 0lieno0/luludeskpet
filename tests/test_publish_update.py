@@ -4,6 +4,7 @@ import importlib.util
 import io
 import json
 import os
+import subprocess
 import tempfile
 import unittest
 import urllib.error
@@ -82,7 +83,12 @@ class PublishScriptTests(unittest.TestCase):
             zip_path = Path(tmp) / "a.zip"
             zip_path.write_bytes(b"x")
             err = io.StringIO()
-            with mock.patch.dict(os.environ, {"GITHUB_TOKEN": ""}, clear=False), contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            with (
+                mock.patch.dict(os.environ, {"GITHUB_TOKEN": ""}, clear=False),
+                mock.patch.object(publish_update, "token_from_git_credential", return_value=""),
+                contextlib.redirect_stderr(err),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
                 code = publish_update.main(
                     [
                         "--repo",
@@ -98,6 +104,38 @@ class PublishScriptTests(unittest.TestCase):
                 )
             self.assertEqual(code, 2)
             self.assertIn("GITHUB_TOKEN", err.getvalue())
+
+    def test_token_from_git_credential_reads_password_line(self):
+        completed = subprocess.CompletedProcess(
+            ["git", "credential", "fill"],
+            0,
+            stdout="protocol=https\nhost=github.com\nusername=me\npassword=abc123\n",
+            stderr="",
+        )
+        with mock.patch.object(publish_update.subprocess, "run", return_value=completed) as run:
+            self.assertEqual(publish_update.token_from_git_credential(), "abc123")
+        args, kwargs = run.call_args
+        self.assertEqual(args[0], ["git", "credential", "fill"])
+        self.assertIn("host=github.com", kwargs["input"])
+        self.assertEqual(kwargs["env"]["GIT_TERMINAL_PROMPT"], "0")
+
+    def test_token_from_git_credential_handles_failure_and_timeout(self):
+        failed = subprocess.CompletedProcess(["git", "credential", "fill"], 1, stdout="", stderr="fatal")
+        with mock.patch.object(publish_update.subprocess, "run", return_value=failed):
+            self.assertEqual(publish_update.token_from_git_credential(), "")
+        with mock.patch.object(publish_update.subprocess, "run", side_effect=OSError("no git")):
+            self.assertEqual(publish_update.token_from_git_credential(), "")
+        with mock.patch.object(publish_update.subprocess, "run", side_effect=subprocess.TimeoutExpired("git", 20)):
+            self.assertEqual(publish_update.token_from_git_credential(), "")
+
+    def test_resolve_github_token_prefers_env_then_git_credential(self):
+        with mock.patch.dict(os.environ, {"GITHUB_TOKEN": "env-token"}, clear=False):
+            with mock.patch.object(publish_update, "token_from_git_credential") as from_git:
+                self.assertEqual(publish_update.resolve_github_token(), "env-token")
+                from_git.assert_not_called()
+        with mock.patch.dict(os.environ, {"GITHUB_TOKEN": ""}, clear=False):
+            with mock.patch.object(publish_update, "token_from_git_credential", return_value="git-token"):
+                self.assertEqual(publish_update.resolve_github_token(), "git-token")
 
     def test_ensure_release_creates_release_when_tag_has_no_release_yet(self):
         created = {"id": 42, "assets": []}
