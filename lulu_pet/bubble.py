@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from PySide6.QtCore import QPoint, QPointF, QRect, Qt, QTimer
+from PySide6.QtCore import QPoint, QPointF, QRect, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen, QRegion
 from PySide6.QtWidgets import QLabel, QPushButton, QWidget
 
@@ -8,6 +8,9 @@ from .native_window import remove_windows_frame_artifacts
 
 
 class BubbleWidget(QWidget):
+    # 气泡从可见变为隐藏时发出（超时、点关闭按钮、被程序隐藏等）
+    dismissed = Signal()
+
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         self.setWindowFlags(
@@ -104,6 +107,10 @@ class BubbleWidget(QWidget):
     def showEvent(self, event):  # noqa: N802 - Qt override
         super().showEvent(event)
         self._remove_native_frame_artifacts()
+
+    def hideEvent(self, event):  # noqa: N802 - Qt override
+        super().hideEvent(event)
+        self.dismissed.emit()
 
     def paintEvent(self, event):  # noqa: N802 - Qt override
         painter = QPainter(self)
