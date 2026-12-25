@@ -111,6 +111,23 @@ class MotionEngineTests(unittest.TestCase):
     def test_flying_is_not_selectable_for_idle_wander(self):
         self.assertNotIn(MotionMode.FLYING, selectable_motion_modes())
 
+    def test_end_flying_drops_naturally_then_lands(self):
+        random.seed(1)
+        engine = MotionEngine(DesktopBounds(0, 0, 800, 600), size=(180, 150), x=300, y=430)
+        engine.start_flying()
+        for _ in range(5):
+            engine.tick()
+        self.assertEqual(engine.mode, MotionMode.FLYING)
+        engine.end_flying()
+        self.assertIn(engine.mode, (MotionMode.FALLING, MotionMode.IDLE))
+        if engine.mode == MotionMode.FALLING:
+            for _ in range(200):
+                if engine.mode == MotionMode.IDLE:
+                    break
+                engine.tick()
+        self.assertEqual(engine.mode, MotionMode.IDLE)
+        self.assertEqual(engine.y, 600 - 150)
+
     def test_poke_flight_lasts_about_ten_seconds(self):
         # 桌宠 tick 间隔固定 55ms：182 tick ≈ 10.0 秒
         self.assertEqual(round(POKE_FLY_TICKS * 0.055), 10)

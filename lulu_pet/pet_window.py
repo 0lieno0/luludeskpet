@@ -39,7 +39,7 @@ from .models import (
     is_supported_character_file,
     scaled_window_size,
 )
-from .motion import DesktopBounds, MotionEngine, MotionFrame, MotionMode
+from .motion import POKE_FLY_SECONDS, DesktopBounds, MotionEngine, MotionFrame, MotionMode
 from .native_window import remove_windows_frame_artifacts
 from .paths import (
     project_root,
@@ -124,6 +124,7 @@ class PetWindow(QWidget):
         self._resting = False
         self._motion_paused = False
         self._poke_flying_active = False
+        self._poke_flying_started_at = 0.0
         self._focus_active = False
         self._focus_started_at = 0.0
         self._focus_started_wall_time: datetime | None = None
@@ -237,12 +238,13 @@ class PetWindow(QWidget):
         self._load_sticker(source or self._character_assets["body"])
 
     def trigger_poked(self) -> None:
-        """被局域网小伙伴戳一戳：让桌宠在屏幕里乱飞弹跳几秒再落回地面。"""
+        """被局域网小伙伴戳一戳：让桌宠在全屏范围内随机弹跳乱飞约 10 秒再落回地面。"""
         if self._focus_active or self._dragging or self._active_game_window is not None:
             return
         if self._resting:
             self._leave_rest_mode()
         self._poke_flying_active = True
+        self._poke_flying_started_at = time.monotonic()
         self.motion.start_flying()
         self._motion_frame = self.motion.tick()
         self.move(self._motion_frame.x, self._motion_frame.y)
@@ -758,6 +760,13 @@ class PetWindow(QWidget):
         """被戳飞期间不受暂停/贴纸阻挡，持续弹跳直到重新落回地面。"""
         if self._sticker_movie:
             self._sticker_movie.jumpToNextFrame()
+        if (
+            self.motion.mode == MotionMode.FLYING
+            and self._poke_flying_started_at
+            and time.monotonic() - self._poke_flying_started_at >= POKE_FLY_SECONDS
+        ):
+            # 以真实时间兜底：定时器被系统拖慢时也能在约 10 秒后准时落地。
+            self.motion.end_flying()
         if self.motion.mode in (MotionMode.FLYING, MotionMode.FALLING):
             self._motion_frame = self.motion.tick()
             self.move(self._motion_frame.x, self._motion_frame.y)
@@ -834,6 +843,9 @@ class PetWindow(QWidget):
 
     def _character_key_for_mode(self, mode: MotionMode) -> str:
         if self._motion_paused:
+            return "body"
+        if self._poke_flying_active:
+            # 被戳飞的整个过程（含落地前的下落）都保持当前形象，不切举高形象。
             return "body"
         if mode in (MotionMode.DRAGGED, MotionMode.FALLING):
             return "lifted"

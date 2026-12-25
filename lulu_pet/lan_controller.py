@@ -195,9 +195,8 @@ class LanController(QObject):
         name = request.peer.name
         if request.action == "poke":
             self._notify(f"「{name}」戳了戳你～")
-            # 戳一戳：被戳的桌宠会在屏幕里四处弹跳乱飞，顺便播放一个表情。
+            # 戳一戳：保持当前形象乱飞，不切换表情/形象。
             self.pet_window.trigger_poked()
-            self.pet_window.trigger_sticker()
         elif request.action == "message":
             self._notify(f"「{name}」对你说：{request.text}")
         elif request.action == "visit":

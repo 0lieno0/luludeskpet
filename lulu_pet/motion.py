@@ -19,7 +19,8 @@ class MotionMode(StrEnum):
     FLYING = "flying"
 
 
-POKE_FLY_TICKS = 182  # 约 10 秒（桌宠 tick 间隔 55ms）
+POKE_FLY_SECONDS = 10.0
+POKE_FLY_TICKS = 182  # 约 10 秒（桌宠 tick 间隔 55ms）；实际时长还由窗口按真实时间兜底
 FLY_GRAVITY = 1.0
 FLY_INITIAL_VX_RANGE = (22.0, 40.0)
 FLY_INITIAL_VY_RANGE = (34.0, 56.0)
@@ -100,6 +101,19 @@ class MotionEngine:
         self.velocity_x = random.choice((-1, 1)) * random.uniform(*FLY_INITIAL_VX_RANGE)
         self.velocity_y = -random.uniform(*FLY_INITIAL_VY_RANGE)
         self.facing = -1 if self.velocity_x < 0 else 1
+
+    def end_flying(self) -> None:
+        """立即结束乱飞，转为自然下落（已在地面则直接回到待机）。"""
+        if self.mode != MotionMode.FLYING:
+            return
+        self.velocity_x = 0.0
+        if self.y >= self.floor_y:
+            self.y = self.floor_y
+            self.velocity_y = 0.0
+            self.start(MotionMode.IDLE)
+        else:
+            self.start(MotionMode.FALLING, duration_ticks=9999)
+            self.velocity_y = max(2.0, min(self.velocity_y, 10.0))
 
     def start(self, mode: MotionMode, duration_ticks: int | None = None) -> None:
         self.mode = mode
@@ -211,14 +225,7 @@ class MotionEngine:
         self.facing = -1 if vx < 0 else 1
         self.ticks_left -= 1
         if self.ticks_left <= 0:
-            self.velocity_x = 0.0
-            if self.y >= self.floor_y:
-                self.y = self.floor_y
-                self.velocity_y = 0.0
-                self.start(MotionMode.IDLE)
-            else:
-                self.start(MotionMode.FALLING, duration_ticks=9999)
-                self.velocity_y = max(2.0, min(self.velocity_y, 10.0))
+            self.end_flying()
 
     def _choose_next_mode(self) -> None:
         self.start(random.choice(selectable_motion_modes()))

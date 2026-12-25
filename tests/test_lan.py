@@ -577,10 +577,45 @@ class LanControllerTests(unittest.TestCase):
         self.assertEqual(calls, [])
         self.assertEqual(self.fake.responded, [("req-11111111", True, "accepted")])
         self.assertIn("戳了戳你", self.window._bubble.label.text())
-        self.assertTrue(self.window._sticker_active)
+        # 戳一戳只乱飞，不切换成表情/其他形象
+        self.assertFalse(self.window._sticker_active)
         self.assertLess(self.window._bubble.y(), self.window.y())
         self.assertEqual(self.window._bubble._timer.interval(), LAN_BUBBLE_DURATION_MS)
         self.assertTrue(self.window._bubble.close_button.isVisible())
+
+    def test_poke_flight_ends_by_wall_clock_after_ten_seconds(self):
+        with mock.patch("lulu_pet.pet_window.time.monotonic", return_value=100.0):
+            self.window.trigger_poked()
+        self.assertEqual(self.window.motion.mode, MotionMode.FLYING)
+        # 模拟定时器被拖慢：即使还没跑够 tick，过了 10 秒真实时间也要结束乱飞
+        with mock.patch("lulu_pet.pet_window.time.monotonic", return_value=110.0):
+            self.window._on_tick()
+        self.assertNotEqual(self.window.motion.mode, MotionMode.FLYING)
+        for _ in range(200):
+            if not self.window._poke_flying_active:
+                break
+            self.window._on_tick()
+        self.assertFalse(self.window._poke_flying_active)
+        self.assertEqual(self.window.motion.mode, MotionMode.IDLE)
+        self.assertEqual(self.window.motion.y, self.window.motion.floor_y)
+
+    def test_poke_keeps_current_character_while_flying_and_falling(self):
+        self.window._set_body_character(self.window._character_assets["body"], save=False)
+        self.window.trigger_poked()
+        current = self.window._character_assets["body"]
+        current_key = self.window._character_key
+        self.assertFalse(self.window._sticker_active)
+        modes = set()
+        for _ in range(400):
+            self.window._on_tick()
+            modes.add(self.window.motion.mode)
+            self.assertEqual(self.window._character_assets["body"], current)
+            self.assertEqual(self.window._character_key, current_key)
+            self.assertFalse(self.window._sticker_active)
+            if not self.window._poke_flying_active:
+                break
+        self.assertIn(MotionMode.FLYING, modes)
+        self.assertIn(MotionMode.IDLE, modes)
 
     def test_poke_launches_pet_flying_around_screen(self):
         self._ask_returning(False)
