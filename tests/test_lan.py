@@ -54,6 +54,7 @@ from lulu_pet.lan_protocol import (
 )
 from lulu_pet.lan_service import IncomingRequest, LanOutcome, LanPeer, LanService
 from lulu_pet.lan_store import LanIdentity, LanStore
+from lulu_pet.motion import MotionMode
 from lulu_pet.assets import AssetManager
 from lulu_pet.controller import PetController
 from lulu_pet.pet_window import PetWindow
@@ -580,6 +581,35 @@ class LanControllerTests(unittest.TestCase):
         self.assertLess(self.window._bubble.y(), self.window.y())
         self.assertEqual(self.window._bubble._timer.interval(), LAN_BUBBLE_DURATION_MS)
         self.assertTrue(self.window._bubble.close_button.isVisible())
+
+    def test_poke_launches_pet_flying_around_screen(self):
+        self._ask_returning(False)
+        start_y = self.window.y()
+        self.fake.events.put(("incoming", IncomingRequest("req-11111112", _peer(), "poke", "")))
+        self.lan._poll()
+
+        self.assertEqual(self.fake.responded, [("req-11111112", True, "accepted")])
+        self.assertEqual(self.window.motion.mode, MotionMode.FLYING)
+        self.assertTrue(self.window._poke_flying_active)
+        # 飞行期间由 _on_tick 推进，会离开原来的地面位置
+        for _ in range(20):
+            self.window._on_tick()
+        self.assertEqual(self.window.motion.mode, MotionMode.FLYING)
+        self.assertTrue(self.window._poke_flying_active)
+        self.assertLessEqual(self.window.y(), self.window.motion.floor_y)
+        self.assertGreaterEqual(self.window.x(), self.window.motion.bounds.left)
+        self.assertNotEqual(self.window.y(), start_y)
+
+    def test_poke_wakes_resting_pet_and_flies(self):
+        self._ask_returning(False)
+        self.window.trigger_rest()
+        self.assertTrue(self.window._resting)
+        self.fake.events.put(("incoming", IncomingRequest("req-11111113", _peer(), "poke", "")))
+        self.lan._poll()
+
+        self.assertFalse(self.window._resting)
+        self.assertEqual(self.window.motion.mode, MotionMode.FLYING)
+        self.assertTrue(self.window._poke_flying_active)
 
     def test_message_is_auto_accepted_without_consent_dialog(self):
         calls = self._ask_returning(False)
