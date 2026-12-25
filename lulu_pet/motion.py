@@ -16,6 +16,13 @@ class MotionMode(StrEnum):
     SLEEP = "sleep"
     DRAGGED = "dragged"
     FALLING = "falling"
+    FLYING = "flying"
+
+
+POKE_FLY_TICKS = 88
+FLY_GRAVITY = 1.1
+FLY_BOUNCE_DAMPING = 0.88
+FLY_MIN_FLOOR_BOUNCE_SPEED = 16.0
 
 
 def selectable_motion_modes() -> tuple[MotionMode, ...]:
@@ -76,6 +83,15 @@ class MotionEngine:
         self.frame_index = 0
         self.ticks_left = 80
         self.velocity_y = 0.0
+        self.velocity_x = 0.0
+
+    def start_flying(self, duration_ticks: int = POKE_FLY_TICKS) -> None:
+        """被戳一戳：让桌宠在屏幕范围内四处弹跳乱飞，结束后自然落回地面。"""
+        self.mode = MotionMode.FLYING
+        self.ticks_left = max(1, int(duration_ticks))
+        self.velocity_x = random.choice((-1, 1)) * random.uniform(15.0, 24.0)
+        self.velocity_y = -random.uniform(16.0, 26.0)
+        self.facing = -1 if self.velocity_x < 0 else 1
 
     def start(self, mode: MotionMode, duration_ticks: int | None = None) -> None:
         self.mode = mode
@@ -116,6 +132,9 @@ class MotionEngine:
 
         if self.mode == MotionMode.DRAGGED:
             return self._frame()
+        if self.mode == MotionMode.FLYING:
+            self._fly()
+            return self._frame()
         if self.mode == MotionMode.FALLING:
             self._fall()
             return self._frame()
@@ -144,6 +163,50 @@ class MotionEngine:
             self.y = self.floor_y
             self.velocity_y = 0.0
             self.start(MotionMode.IDLE)
+
+    def _fly(self) -> None:
+        vx = self.velocity_x
+        vy = self.velocity_y + FLY_GRAVITY
+        x = self.x + vx
+        y = self.y + vy
+        left = self.bounds.left
+        right = self.bounds.right - self.width
+        top = self.bounds.top
+        floor = self.floor_y
+        if x <= left:
+            x = left
+            vx = abs(vx)
+        elif x >= right:
+            x = right
+            vx = -abs(vx)
+        if y <= top:
+            y = top
+            vy = abs(vy) * FLY_BOUNCE_DAMPING
+        elif y >= floor:
+            y = floor
+            if vy > 0:
+                vy = -vy * FLY_BOUNCE_DAMPING
+            if abs(vy) < FLY_MIN_FLOOR_BOUNCE_SPEED / 2:
+                # 落地反弹逐渐变弱时补一脚，让它在乱飞期间持续弹跳。
+                vy = -random.uniform(FLY_MIN_FLOOR_BOUNCE_SPEED, FLY_MIN_FLOOR_BOUNCE_SPEED + 10.0)
+            vx *= 0.96
+            if abs(vx) < 8.0:
+                vx = random.choice((-1, 1)) * random.uniform(14.0, 22.0)
+        self.x = x
+        self.y = y
+        self.velocity_x = vx
+        self.velocity_y = vy
+        self.facing = -1 if vx < 0 else 1
+        self.ticks_left -= 1
+        if self.ticks_left <= 0:
+            self.velocity_x = 0.0
+            if self.y >= self.floor_y:
+                self.y = self.floor_y
+                self.velocity_y = 0.0
+                self.start(MotionMode.IDLE)
+            else:
+                self.start(MotionMode.FALLING, duration_ticks=9999)
+                self.velocity_y = max(2.0, min(self.velocity_y, 10.0))
 
     def _choose_next_mode(self) -> None:
         self.start(random.choice(selectable_motion_modes()))

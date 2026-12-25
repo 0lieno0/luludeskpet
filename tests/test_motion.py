@@ -74,6 +74,36 @@ class MotionEngineTests(unittest.TestCase):
         self.assertEqual(normal.x, 303)
         self.assertEqual(fast.x, 306)
 
+    def test_flying_stays_in_bounds_and_lands(self):
+        engine = MotionEngine(DesktopBounds(0, 0, 800, 600), size=(180, 150), x=300, y=430)
+        engine.start_flying(duration_ticks=40)
+
+        first = engine.tick()
+        self.assertEqual(first.mode, MotionMode.FLYING)
+        xs = [first.x]
+        ys = [first.y]
+        modes = {first.mode}
+        for _ in range(240):
+            frame = engine.tick()
+            modes.add(frame.mode)
+            xs.append(frame.x)
+            ys.append(frame.y)
+            self.assertGreaterEqual(frame.x, 0)
+            self.assertLessEqual(frame.x, 800 - 180)
+            self.assertGreaterEqual(frame.y, 0)
+            self.assertLessEqual(frame.y, 600 - 150)
+            if engine.mode == MotionMode.IDLE:
+                break
+
+        self.assertEqual(engine.mode, MotionMode.IDLE)
+        self.assertEqual(engine.y, 450)
+        self.assertIn(MotionMode.FALLING, modes)
+        self.assertGreater(max(xs) - min(xs), 100)
+        self.assertGreater(max(ys) - min(ys), 30)
+
+    def test_flying_is_not_selectable_for_idle_wander(self):
+        self.assertNotIn(MotionMode.FLYING, selectable_motion_modes())
+
 
 if __name__ == "__main__":
     unittest.main()

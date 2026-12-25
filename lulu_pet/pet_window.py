@@ -123,6 +123,7 @@ class PetWindow(QWidget):
         self._next_sticker_index = 0
         self._resting = False
         self._motion_paused = False
+        self._poke_flying_active = False
         self._focus_active = False
         self._focus_started_at = 0.0
         self._focus_started_wall_time: datetime | None = None
@@ -235,10 +236,24 @@ class PetWindow(QWidget):
         source = self._next_sticker_asset() if self._sticker_assets else self.controller.assets.random_file_path()
         self._load_sticker(source or self._character_assets["body"])
 
+    def trigger_poked(self) -> None:
+        """被局域网小伙伴戳一戳：让桌宠在屏幕里乱飞弹跳几秒再落回地面。"""
+        if self._focus_active or self._dragging or self._active_game_window is not None:
+            return
+        if self._resting:
+            self._leave_rest_mode()
+        self._poke_flying_active = True
+        self.motion.start_flying()
+        self._motion_frame = self.motion.tick()
+        self.move(self._motion_frame.x, self._motion_frame.y)
+        self._apply_character_for_mode(self._motion_frame.mode)
+        self.update()
+
     def trigger_focus_mode(self) -> None:
         if self._focus_active:
             return
         self._focus_active = True
+        self._poke_flying_active = False
         self._focus_started_at = time.monotonic()
         self._focus_started_wall_time = datetime.now()
         self._focus_stage_seconds = random.randint(FOCUS_MIN_STAGE_MINUTES, FOCUS_MAX_STAGE_MINUTES) * 60
@@ -633,6 +648,7 @@ class PetWindow(QWidget):
             global_pos = event.globalPosition().toPoint()
             if self._drag_intent.move(global_pos.x(), global_pos.y()):
                 self._leave_rest_mode()
+                self._poke_flying_active = False
                 self._dragging = True
                 self.controller.start_drag()
                 self.motion.start_drag()
@@ -719,6 +735,9 @@ class PetWindow(QWidget):
             self._focus_timer.set_elapsed(self._focus_elapsed_seconds())
             self.update()
             return
+        if self._poke_flying_active:
+            self._advance_poke_flight()
+            return
         if self._sticker_active:
             if self._sticker_movie:
                 self._sticker_movie.jumpToNextFrame()
@@ -733,6 +752,18 @@ class PetWindow(QWidget):
         self._motion_frame = self.motion.tick()
         self.move(self._motion_frame.x, self._motion_frame.y)
         self._apply_character_for_mode(self._motion_frame.mode)
+        self.update()
+
+    def _advance_poke_flight(self) -> None:
+        """被戳飞期间不受暂停/贴纸阻挡，持续弹跳直到重新落回地面。"""
+        if self._sticker_movie:
+            self._sticker_movie.jumpToNextFrame()
+        if self.motion.mode in (MotionMode.FLYING, MotionMode.FALLING):
+            self._motion_frame = self.motion.tick()
+            self.move(self._motion_frame.x, self._motion_frame.y)
+            self._apply_character_for_mode(self._motion_frame.mode)
+        if self.motion.mode not in (MotionMode.FLYING, MotionMode.FALLING):
+            self._poke_flying_active = False
         self.update()
 
     def _move_drag(self, global_pos: QPoint) -> None:
@@ -939,6 +970,7 @@ class PetWindow(QWidget):
 
     def _enter_rest_mode(self) -> None:
         self._resting = True
+        self._poke_flying_active = False
         self._clear_sticker()
         self.motion.start(MotionMode.SLEEP, duration_ticks=999999)
         self.motion.x = self.motion.bounds.right - self.width()
