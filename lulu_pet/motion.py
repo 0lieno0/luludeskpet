@@ -19,10 +19,16 @@ class MotionMode(StrEnum):
     FLYING = "flying"
 
 
-POKE_FLY_TICKS = 88
-FLY_GRAVITY = 1.1
-FLY_BOUNCE_DAMPING = 0.88
-FLY_MIN_FLOOR_BOUNCE_SPEED = 16.0
+POKE_FLY_TICKS = 182  # 约 10 秒（桌宠 tick 间隔 55ms）
+FLY_GRAVITY = 1.0
+FLY_INITIAL_VX_RANGE = (22.0, 40.0)
+FLY_INITIAL_VY_RANGE = (34.0, 56.0)
+FLY_WALL_VX_RANGE = (20.0, 40.0)
+FLY_FLOOR_VX_RANGE = (18.0, 42.0)
+FLY_FLOOR_VY_RANGE = (34.0, 56.0)
+FLY_TOP_KICK_RANGE = (2.0, 8.0)
+# 空中每隔若干 tick 随机推一把，让弹跳覆盖全屏、不陷入固定轨迹。
+FLY_RANDOM_KICK_INTERVAL = 45
 
 
 def selectable_motion_modes() -> tuple[MotionMode, ...]:
@@ -84,13 +90,15 @@ class MotionEngine:
         self.ticks_left = 80
         self.velocity_y = 0.0
         self.velocity_x = 0.0
+        self._fly_ticks = 0
 
     def start_flying(self, duration_ticks: int = POKE_FLY_TICKS) -> None:
-        """被戳一戳：让桌宠在屏幕范围内四处弹跳乱飞，结束后自然落回地面。"""
+        """被戳一戳：让桌宠在全屏范围内随机弹跳乱飞，结束后自然落回地面。"""
         self.mode = MotionMode.FLYING
         self.ticks_left = max(1, int(duration_ticks))
-        self.velocity_x = random.choice((-1, 1)) * random.uniform(15.0, 24.0)
-        self.velocity_y = -random.uniform(16.0, 26.0)
+        self._fly_ticks = 0
+        self.velocity_x = random.choice((-1, 1)) * random.uniform(*FLY_INITIAL_VX_RANGE)
+        self.velocity_y = -random.uniform(*FLY_INITIAL_VY_RANGE)
         self.facing = -1 if self.velocity_x < 0 else 1
 
     def start(self, mode: MotionMode, duration_ticks: int | None = None) -> None:
@@ -165,6 +173,7 @@ class MotionEngine:
             self.start(MotionMode.IDLE)
 
     def _fly(self) -> None:
+        """全屏随机弹跳：撞到任意一边都反弹并重新随机速度，空中也时不时随机加速/转向。"""
         vx = self.velocity_x
         vy = self.velocity_y + FLY_GRAVITY
         x = self.x + vx
@@ -173,25 +182,28 @@ class MotionEngine:
         right = self.bounds.right - self.width
         top = self.bounds.top
         floor = self.floor_y
-        if x <= left:
-            x = left
-            vx = abs(vx)
-        elif x >= right:
-            x = right
-            vx = -abs(vx)
+
+        if x <= left or x >= right:
+            x = left if x <= left else right
+            away = 1 if x <= left else -1
+            vx = away * random.uniform(*FLY_WALL_VX_RANGE)
+            vy -= random.uniform(*FLY_TOP_KICK_RANGE)
         if y <= top:
             y = top
-            vy = abs(vy) * FLY_BOUNCE_DAMPING
+            vy = abs(vy) + random.uniform(2.0, 8.0)
+            vx = random.choice((-1, 1)) * random.uniform(*FLY_WALL_VX_RANGE)
         elif y >= floor:
             y = floor
-            if vy > 0:
-                vy = -vy * FLY_BOUNCE_DAMPING
-            if abs(vy) < FLY_MIN_FLOOR_BOUNCE_SPEED / 2:
-                # 落地反弹逐渐变弱时补一脚，让它在乱飞期间持续弹跳。
-                vy = -random.uniform(FLY_MIN_FLOOR_BOUNCE_SPEED, FLY_MIN_FLOOR_BOUNCE_SPEED + 10.0)
-            vx *= 0.96
-            if abs(vx) < 8.0:
-                vx = random.choice((-1, 1)) * random.uniform(14.0, 22.0)
+            # 落地不衰减：重新给一个足够大的向上速度，保证下一跳仍能跨越大半个屏幕。
+            vy = -random.uniform(*FLY_FLOOR_VY_RANGE)
+            vx = random.choice((-1, 1)) * random.uniform(*FLY_FLOOR_VX_RANGE)
+
+        self._fly_ticks += 1
+        if self._fly_ticks % FLY_RANDOM_KICK_INTERVAL == 0 and top < y < floor and left < x < right:
+            # 空中随机推一把，避免轨迹过于规律。
+            vx = random.choice((-1, 1)) * random.uniform(*FLY_FLOOR_VX_RANGE)
+            vy -= random.uniform(6.0, 16.0)
+
         self.x = x
         self.y = y
         self.velocity_x = vx
