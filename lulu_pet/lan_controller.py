@@ -24,6 +24,7 @@ PEER_STATUS_TEXT = {
     "rest": "休息中",
 }
 LAN_BUBBLE_DURATION_MS = 10000
+POKE_BUBBLE_DURATION_MS = 7000
 AUTO_ACCEPT_ACTIONS = frozenset({"poke", "message"})
 OUTCOME_TEXT = {
     "poke": "已戳了戳「{name}」",
@@ -194,9 +195,12 @@ class LanController(QObject):
     def _apply_incoming(self, request: IncomingRequest) -> None:
         name = request.peer.name
         if request.action == "poke":
-            self._notify(f"「{name}」戳了戳你～")
-            # 戳一戳：保持当前形象乱飞，不切换表情/形象。
-            self.pet_window.trigger_poked()
+            # 戳一戳：先弹气泡 7 秒，气泡消失后保持当前形象在全屏乱飞约 10 秒。
+            self.pet_window.trigger_poked(
+                f"「{name}」戳了戳你～",
+                bubble_duration_ms=POKE_BUBBLE_DURATION_MS,
+                bubble_closable=True,
+            )
         elif request.action == "message":
             self._notify(f"「{name}」对你说：{request.text}")
         elif request.action == "visit":

@@ -109,6 +109,7 @@ class PetWindow(QWidget):
         self._dragging = False
         self._drag_intent = DragIntentTracker()
         self._bubble = BubbleWidget()
+        self._bubble.dismissed.connect(self._on_bubble_dismissed)
         self._sticker = StickerPopup()
         self._always_on_top = settings.always_on_top
         self._has_been_shown = False
@@ -125,6 +126,7 @@ class PetWindow(QWidget):
         self._motion_paused = False
         self._poke_flying_active = False
         self._poke_flying_started_at = 0.0
+        self._poke_flight_pending = False
         self._focus_active = False
         self._focus_started_at = 0.0
         self._focus_started_wall_time: datetime | None = None
@@ -237,12 +239,51 @@ class PetWindow(QWidget):
         source = self._next_sticker_asset() if self._sticker_assets else self.controller.assets.random_file_path()
         self._load_sticker(source or self._character_assets["body"])
 
-    def trigger_poked(self) -> None:
-        """被局域网小伙伴戳一戳：让桌宠在全屏范围内随机弹跳乱飞约 10 秒再落回地面。"""
+    def trigger_poked(
+        self,
+        message: str = "",
+        *,
+        bubble_duration_ms: int = 10000,
+        bubble_closable: bool = True,
+    ) -> None:
+        """被局域网小伙伴戳一戳：先弹气泡，气泡消失后让桌宠全屏随机弹跳乱飞约 10 秒再落地。
+
+        飞行时气泡会跟着窗口乱飞、看不清，所以先等气泡消失再开始弹跳；
+        无气泡文本时（例如直接触发）立即开始弹跳。
+        """
         if self._focus_active or self._dragging or self._active_game_window is not None:
             return
         if self._resting:
             self._leave_rest_mode()
+        self._abort_poke_flight()
+        if not message:
+            self._begin_poke_flight()
+            return
+        self._poke_flight_pending = True
+        self._bubble.show_message(
+            message, self, duration_ms=bubble_duration_ms, closable=bubble_closable
+        )
+        if not self._bubble.isVisible():
+            # 窗口不可见等情况下气泡弹不出来，直接开始弹跳，避免一直等待。
+            self._begin_poke_flight()
+
+    def _on_bubble_dismissed(self) -> None:
+        if not self._poke_flight_pending:
+            return
+        if not self.isVisible():
+            self._poke_flight_pending = False
+            return
+        self._begin_poke_flight()
+
+    def _abort_poke_flight(self) -> None:
+        """打断等待/进行中的戳飞流程（拖拽、专注、休息等）。"""
+        self._poke_flight_pending = False
+        if self._poke_flying_active and self.motion.mode == MotionMode.FLYING:
+            self.motion.end_flying()
+        self._poke_flying_active = False
+
+    def _begin_poke_flight(self) -> None:
+        self._poke_flight_pending = False
         self._poke_flying_active = True
         self._poke_flying_started_at = time.monotonic()
         self.motion.start_flying()
@@ -255,7 +296,7 @@ class PetWindow(QWidget):
         if self._focus_active:
             return
         self._focus_active = True
-        self._poke_flying_active = False
+        self._abort_poke_flight()
         self._focus_started_at = time.monotonic()
         self._focus_started_wall_time = datetime.now()
         self._focus_stage_seconds = random.randint(FOCUS_MIN_STAGE_MINUTES, FOCUS_MAX_STAGE_MINUTES) * 60
@@ -592,6 +633,7 @@ class PetWindow(QWidget):
             return
         self._pre_game_visible = self.isVisible()
         self._pre_game_motion_paused = self._motion_paused
+        self._abort_poke_flight()
         self._bubble.hide()
         self._sticker.hide()
         self._clear_sticker()
@@ -650,7 +692,7 @@ class PetWindow(QWidget):
             global_pos = event.globalPosition().toPoint()
             if self._drag_intent.move(global_pos.x(), global_pos.y()):
                 self._leave_rest_mode()
-                self._poke_flying_active = False
+                self._abort_poke_flight()
                 self._dragging = True
                 self.controller.start_drag()
                 self.motion.start_drag()
@@ -702,6 +744,7 @@ class PetWindow(QWidget):
 
     def closeEvent(self, event):  # noqa: N802 - Qt override
         self.save_state()
+        self._abort_poke_flight()
         self._bubble.hide()
         self._sticker.hide()
         self._clear_sticker()
@@ -784,6 +827,9 @@ class PetWindow(QWidget):
         self.update()
 
     def _say_random_line(self, force: bool = False) -> None:
+        if self._poke_flight_pending:
+            # 等待戳一戳气泡消失期间不要用随机台词覆盖它
+            return
         if self._has_been_shown and not self.isVisible():
             self._bubble.hide()
             return
@@ -983,6 +1029,7 @@ class PetWindow(QWidget):
     def _enter_rest_mode(self) -> None:
         self._resting = True
         self._poke_flying_active = False
+        self._poke_flight_pending = False
         self._clear_sticker()
         self.motion.start(MotionMode.SLEEP, duration_ticks=999999)
         self.motion.x = self.motion.bounds.right - self.width()
@@ -1080,6 +1127,7 @@ class PetWindow(QWidget):
         else:
             self.hide()
         self._active_game_window = None
+        self._abort_poke_flight()
 
     def _desktop_bounds(self) -> DesktopBounds:
         screen = self.screen().availableGeometry() if self.screen() else None

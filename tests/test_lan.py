@@ -16,7 +16,11 @@ from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, Qt
 from PySide6.QtGui import QMouseEvent
 from PySide6.QtWidgets import QApplication, QPushButton
 
-from lulu_pet.lan_controller import LAN_BUBBLE_DURATION_MS, LanController
+from lulu_pet.lan_controller import (
+    LAN_BUBBLE_DURATION_MS,
+    POKE_BUBBLE_DURATION_MS,
+    LanController,
+)
 import lulu_pet.lan_controller as lan_controller_module
 from lulu_pet.lan_dialogs import LanConsentDialog, LanMessageDialog, LanNameDialog
 from lulu_pet.lan_guest import (
@@ -569,19 +573,33 @@ class LanControllerTests(unittest.TestCase):
         lan_controller_module.LanConsentDialog.ask = staticmethod(fake_ask)
         return calls
 
-    def test_poke_is_auto_accepted_and_bubbles_above_pet(self):
+    def test_poke_is_auto_accepted_shows_bubble_then_bounces_after_bubble_gone(self):
         calls = self._ask_returning(False)
         self.fake.events.put(("incoming", IncomingRequest("req-11111111", _peer(), "poke", "")))
         self.lan._poll()
 
         self.assertEqual(calls, [])
         self.assertEqual(self.fake.responded, [("req-11111111", True, "accepted")])
+        # 先弹气泡：气泡还在时先不弹跳，避免飞行中气泡看不清
         self.assertIn("戳了戳你", self.window._bubble.label.text())
+        self.assertTrue(self.window._bubble.isVisible())
+        self.assertLess(self.window._bubble.y(), self.window.y())
+        self.assertEqual(POKE_BUBBLE_DURATION_MS, 7000)
+        self.assertEqual(self.window._bubble._timer.interval(), POKE_BUBBLE_DURATION_MS)
+        self.assertTrue(self.window._bubble.close_button.isVisible())
+        self.assertFalse(self.window._poke_flying_active)
+        self.assertNotEqual(self.window.motion.mode, MotionMode.FLYING)
+        # 气泡消失（关闭或超时）后才开始弹跳
+        self.window._bubble.close_button.click()
+        self.assertTrue(self.window._poke_flying_active)
+        self.assertEqual(self.window.motion.mode, MotionMode.FLYING)
         # 戳一戳只乱飞，不切换成表情/其他形象
         self.assertFalse(self.window._sticker_active)
-        self.assertLess(self.window._bubble.y(), self.window.y())
-        self.assertEqual(self.window._bubble._timer.interval(), LAN_BUBBLE_DURATION_MS)
-        self.assertTrue(self.window._bubble.close_button.isVisible())
+        for _ in range(400):
+            if not self.window._poke_flying_active:
+                break
+            self.window._on_tick()
+        self.assertFalse(self.window._poke_flying_active)
 
     def test_poke_flight_ends_by_wall_clock_after_ten_seconds(self):
         with mock.patch("lulu_pet.pet_window.time.monotonic", return_value=100.0):
@@ -624,6 +642,10 @@ class LanControllerTests(unittest.TestCase):
         self.lan._poll()
 
         self.assertEqual(self.fake.responded, [("req-11111112", True, "accepted")])
+        # 气泡先显示，消失后才开始乱飞
+        self.assertTrue(self.window._bubble.isVisible())
+        self.assertFalse(self.window._poke_flying_active)
+        self.window._bubble.hide()
         self.assertEqual(self.window.motion.mode, MotionMode.FLYING)
         self.assertTrue(self.window._poke_flying_active)
         # 飞行期间由 _on_tick 推进，会离开原来的地面位置
@@ -643,6 +665,8 @@ class LanControllerTests(unittest.TestCase):
         self.lan._poll()
 
         self.assertFalse(self.window._resting)
+        self.assertTrue(self.window._bubble.isVisible())
+        self.window._bubble.hide()
         self.assertEqual(self.window.motion.mode, MotionMode.FLYING)
         self.assertTrue(self.window._poke_flying_active)
 
