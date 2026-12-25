@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from .dialog_drag import DraggableDialogMixin
 from .paths import updates_dir
 from .update_config import mirror_urls
 from .updater import (
@@ -159,11 +160,12 @@ def _format_bytes(size: int) -> str:
     return f"{size} B"
 
 
-class UpdateDialog(QDialog):
+class UpdateDialog(DraggableDialogMixin, QDialog):
     """检查更新 / 下载 / 校验 / 解压；准备完成后 accept()，由调用方启动更新助手。
 
     网络与解压放在后台线程（Python urllib），通过队列回传事件给 Qt 主线程：
     避免 QtNetwork 在真实 HTTPS 请求后退出时触发底层 SSL 清理崩溃。
+    无边框弹窗支持按住标题/空白处拖动。
     """
 
     def __init__(
@@ -175,6 +177,7 @@ class UpdateDialog(QDialog):
         auto_start: bool = True,
     ):
         super().__init__(parent)
+        self.init_drag_support()
         self.current_version = current_version
         self.manifest_url = manifest_url
         self._check_urls: list[str] = []

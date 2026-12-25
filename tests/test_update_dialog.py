@@ -8,6 +8,8 @@ from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+from PySide6.QtGui import QMouseEvent
 from PySide6.QtWidgets import QApplication, QDialog
 
 from lulu_pet.assets import AssetManager
@@ -306,6 +308,51 @@ class UpdateMenuIntegrationTests(unittest.TestCase):
             install.assert_not_called()
         finally:
             window.close()
+
+    def test_dialog_can_be_dragged_by_mouse(self):
+        dialog = UpdateDialog("1.03", "not-a-url", auto_start=False)
+        dialog.show()
+        self.app.processEvents()
+        start = dialog.pos()
+        local = QPoint(24, 12)
+        global_start = QPointF(dialog.mapToGlobal(local))
+        QApplication.sendEvent(
+            dialog,
+            QMouseEvent(
+                QEvent.MouseButtonPress,
+                QPointF(local),
+                global_start,
+                Qt.LeftButton,
+                Qt.LeftButton,
+                Qt.NoModifier,
+            ),
+        )
+        global_end = QPointF(global_start.x() + 35, global_start.y() - 20)
+        QApplication.sendEvent(
+            dialog,
+            QMouseEvent(
+                QEvent.MouseMove,
+                QPointF(local.x() + 35, local.y() - 20),
+                global_end,
+                Qt.NoButton,
+                Qt.LeftButton,
+                Qt.NoModifier,
+            ),
+        )
+        QApplication.sendEvent(
+            dialog,
+            QMouseEvent(
+                QEvent.MouseButtonRelease,
+                QPointF(local.x() + 35, local.y() - 20),
+                global_end,
+                Qt.LeftButton,
+                Qt.NoButton,
+                Qt.NoModifier,
+            ),
+        )
+        self.app.processEvents()
+        self.assertEqual(dialog.pos() - start, QPoint(35, -20))
+        dialog.close()
 
     def test_install_update_launches_helper_and_quits_when_frozen(self):
         with tempfile.TemporaryDirectory() as tmp:
