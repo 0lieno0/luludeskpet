@@ -11,6 +11,7 @@ from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QMenu
 
 from . import __version__
+from .draw_guess import DrawBoardDialog, DrawGuessDialog, random_draw_words
 from .lan_dialogs import LanConsentDialog, LanMessageDialog, LanMoodDialog, LanNameDialog
 from .lan_guest import LanGuestWindow
 from .lan_protocol import (
@@ -20,6 +21,7 @@ from .lan_protocol import (
     PRANK_DURATION_SECONDS,
     clean_mood,
     clean_name,
+    decode_draw_payload,
     version_key,
 )
 from .lan_service import IncomingRequest, LanOutcome, LanPeer, LanService
@@ -44,12 +46,17 @@ REMIND_BUBBLE_DURATION_MS = 10000
 REMIND_UPDATE_PREFIX = "【更新提醒】"
 REMIND_UPDATE_TEXT = f"{REMIND_UPDATE_PREFIX}我这边是 v{__version__}，右键「检查更新」升级一下吧～"
 REMIND_VERSION_PATTERN = re.compile(r"v(\d+(?:\.\d+)+)")
-AUTO_ACCEPT_ACTIONS = frozenset({"poke", "message", "cat_toy", "treat", "prank", "remind_update"})
+DRAW_GUESS_RESULT_PREFIX = "【你画我猜】"
+DRAW_GUESS_RESULT_PATTERN = re.compile(r"^(猜对啦|没猜出来)：(.+)$")
+AUTO_ACCEPT_ACTIONS = frozenset(
+    {"poke", "message", "cat_toy", "treat", "prank", "draw_guess", "remind_update"}
+)
 OUTCOME_TEXT = {
     "poke": "已戳了戳「{name}」",
     "cat_toy": "已用逗噜棒逗了逗「{name}」",
     "treat": "已投喂「{name}」{detail}",
     "prank": "已对「{name}」恶作剧：{detail}",
+    "draw_guess": "已把画作发给「{name}」，等 TA 来猜～",
     "remind_update": "已提醒「{name}」更新版本",
     "message": "消息已发给「{name}」",
     "visit": "「{name}」欢迎你的噜噜去串门，已经出发啦～",
@@ -247,12 +254,45 @@ class LanController(QObject):
                 bubble_duration_ms=LAN_BUBBLE_DURATION_MS,
                 bubble_closable=True,
             )
+        elif request.action == "draw_guess":
+            drawing = decode_draw_payload(request.text)
+            if drawing is None:
+                return
+            solved, answer, _choice = DrawGuessDialog.ask(name, drawing, self.pet_window)
+            if solved:
+                self.pet_window.trigger_treat(
+                    f"猜对啦！答案是「{answer}」～",
+                    bubble_duration_ms=LAN_BUBBLE_DURATION_MS,
+                    bubble_closable=True,
+                )
+            else:
+                self._notify(f"答案是「{answer}」～")
+            result_text = (
+                f"{DRAW_GUESS_RESULT_PREFIX}猜对啦：{answer}"
+                if solved
+                else f"{DRAW_GUESS_RESULT_PREFIX}没猜出来：{answer}"
+            )
+            self._send_async(request.peer, "message", result_text, detail="draw_guess_result")
         elif request.action == "remind_update":
             self._show_update_reminder(name, request.text)
         elif request.action == "message":
             if request.text.startswith(REMIND_UPDATE_PREFIX):
                 match = REMIND_VERSION_PATTERN.search(request.text)
                 self._show_update_reminder(name, match.group(1) if match else "")
+            elif request.text.startswith(DRAW_GUESS_RESULT_PREFIX):
+                match = DRAW_GUESS_RESULT_PATTERN.match(request.text[len(DRAW_GUESS_RESULT_PREFIX):])
+                if match and match.group(2):
+                    status, answer = match.group(1), match.group(2)
+                    if status == "猜对啦":
+                        self.pet_window.trigger_treat(
+                            f"「{name}」猜对啦！答案是「{answer}」～",
+                            bubble_duration_ms=LAN_BUBBLE_DURATION_MS,
+                            bubble_closable=True,
+                        )
+                    else:
+                        self._notify(f"「{name}」没猜出来，答案是「{answer}」～")
+                else:
+                    self._notify(f"「{name}」对你说：{request.text}")
             else:
                 self._notify(f"「{name}」对你说：{request.text}")
         elif request.action == "visit":
@@ -279,6 +319,9 @@ class LanController(QObject):
         name = outcome.peer_name
         detail = outcome.detail or ""
         if outcome.accepted:
+            if outcome.action == "message" and outcome.detail == "draw_guess_result":
+                # 猜词结果已经有专门的庆祝/揭晓气泡，不再叠加「消息已发给」提示。
+                return
             if outcome.action == "treat":
                 detail = LAN_TREATS.get(detail, "小零食")
             elif outcome.action == "prank":
@@ -363,6 +406,13 @@ class LanController(QObject):
 
     def prank(self, peer: LanPeer, kind: str = "sunglasses") -> None:
         self._send_async(peer, "prank", kind)
+
+    def draw_guess(self, peer: LanPeer) -> None:
+        """弹出画板让本地作画，画完把谜底、选项与笔迹一起发给好友。"""
+        answer, options = random_draw_words()
+        payload = DrawBoardDialog.get_drawing(answer, options, self.pet_window)
+        if payload:
+            self._send_async(peer, "draw_guess", payload, detail=answer)
 
     def remind_update(self, peer: LanPeer) -> None:
         # 用旧版也原生支持的 message 动作发送，确保对方无需更新即可收到提醒。
@@ -483,6 +533,9 @@ class LanController(QObject):
                     cat_toy = QAction("逗噜棒", peer_menu)
                     cat_toy.triggered.connect(lambda checked=False, p=peer: self.cat_toy(p))
                     peer_menu.addAction(cat_toy)
+                    draw_guess = QAction("你画我猜", peer_menu)
+                    draw_guess.triggered.connect(lambda checked=False, p=peer: self.draw_guess(p))
+                    peer_menu.addAction(draw_guess)
                     treat_menu = apply_lulu_menu_style(QMenu("投喂", peer_menu))
                     for snack, snack_label in LAN_TREATS.items():
                         snack_action = QAction(snack_label, treat_menu)

@@ -14,11 +14,13 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, Qt
 from PySide6.QtGui import QMouseEvent
-from PySide6.QtWidgets import QApplication, QPushButton
+from PySide6.QtWidgets import QApplication, QMenu, QPushButton
 
 from lulu_pet import __version__
 from lulu_pet.lan_controller import (
+    AUTO_ACCEPT_ACTIONS,
     CAT_TOY_BUBBLE_DURATION_MS,
+    DRAW_GUESS_RESULT_PREFIX,
     LAN_BUBBLE_DURATION_MS,
     POKE_BUBBLE_DURATION_MS,
     PRANK_DURATION_MS,
@@ -26,6 +28,7 @@ from lulu_pet.lan_controller import (
 )
 import lulu_pet.lan_controller as lan_controller_module
 from lulu_pet.lan_dialogs import LanConsentDialog, LanMessageDialog, LanMoodDialog, LanNameDialog
+from lulu_pet.draw_guess import DrawBoardDialog, DrawCanvas, DrawGuessDialog, random_draw_words
 from lulu_pet.lan_guest import (
     GUEST_DEFAULT_HOLD_MS,
     GUEST_TAG_HEIGHT,
@@ -60,8 +63,12 @@ from lulu_pet.lan_protocol import (
     clean_text,
     clean_treat,
     clean_version,
+    decode_draw_payload,
     decode_json_line,
+    encode_draw_payload,
     encode_line,
+    clean_request_text,
+    MAX_DRAW_GUESS_LENGTH,
     new_peer_id,
     new_request_id,
     parse_beacon,
@@ -956,6 +963,85 @@ class LanControllerTests(unittest.TestCase):
         self.lan._poll()
         self.assertEqual(self.window._bubble.label.text(), "「小红」对你说：晚上一起摸鱼呀")
 
+    def test_draw_guess_incoming_auto_accept_and_reports_result(self):
+        calls = self._ask_returning(False)
+        payload = encode_draw_payload(
+            "奶茶",
+            ["咖啡", "奶茶", "蛋糕"],
+            [{"color": 1, "points": [(10, 20), (40, 60)]}],
+        )
+        self.assertIn("draw_guess", AUTO_ACCEPT_ACTIONS)
+        with mock.patch.object(
+            lan_controller_module.DrawGuessDialog, "ask", return_value=(True, "奶茶", "奶茶")
+        ) as ask:
+            self.fake.events.put(
+                ("incoming", IncomingRequest("req-dg000001", _peer(), "draw_guess", payload))
+            )
+            self.lan._poll()
+        self.assertEqual(calls, [])
+        self.assertEqual(self.fake.responded, [("req-dg000001", True, "accepted")])
+        self.assertEqual(ask.call_count, 1)
+        self.assertEqual(ask.call_args.args[1]["answer"], "奶茶")
+        self.assertIn("猜对啦", self.window._bubble.label.text())
+        self.assertIn("奶茶", self.window._bubble.label.text())
+        self.assertTrue(self.window._hop_active)
+        self.assertTrue(wait_until(lambda: len(self.fake.sent) >= 1, timeout=2.0))
+        self.assertEqual(
+            self.fake.sent[0],
+            ("b" * 32, "message", f"{DRAW_GUESS_RESULT_PREFIX}猜对啦：奶茶"),
+        )
+        # 结果消息的发送回执不再覆盖庆祝气泡
+        self.lan._handle_outcome(
+            LanOutcome("message", "小红", True, "accepted", "draw_guess_result")
+        )
+        self.assertIn("猜对啦", self.window._bubble.label.text())
+
+    def test_draw_guess_result_message_celebrates_or_reveals(self):
+        self.fake.events.put(
+            (
+                "incoming",
+                IncomingRequest(
+                    "req-dg000002", _peer(), "message", f"{DRAW_GUESS_RESULT_PREFIX}猜对啦：奶茶"
+                ),
+            )
+        )
+        self.lan._poll()
+        self.assertIn("「小红」猜对啦", self.window._bubble.label.text())
+        self.assertIn("奶茶", self.window._bubble.label.text())
+        self.assertTrue(self.window._hop_active)
+        self.fake.events.put(
+            (
+                "incoming",
+                IncomingRequest(
+                    "req-dg000003", _peer(), "message", f"{DRAW_GUESS_RESULT_PREFIX}没猜出来：咖啡"
+                ),
+            )
+        )
+        self.lan._poll()
+        self.assertIn("没猜出来", self.window._bubble.label.text())
+        self.assertIn("咖啡", self.window._bubble.label.text())
+
+    def test_draw_guess_menu_opens_board_and_sends_payload(self):
+        payload = encode_draw_payload(
+            "小鱼",
+            ["小鱼", "小猫", "小狗"],
+            [{"color": 4, "points": [(12, 12), (120, 80)]}],
+        )
+        self.fake.peer_list = [_peer(mood="摸鱼中")]
+        menu = self.window.context_menu()
+        lan_menu = submenu_by_text(menu, "局域网小伙伴")
+        peer_menu = submenu_by_text(lan_menu, "小红（在线 · 摸鱼中）")
+        with mock.patch.object(
+            lan_controller_module.DrawBoardDialog, "get_drawing", return_value=payload
+        ) as get_drawing:
+            next(action for action in peer_menu.actions() if action.text() == "你画我猜").trigger()
+            self.assertTrue(wait_until(lambda: self.fake.sent, timeout=2.0))
+        self.assertEqual(get_drawing.call_count, 1)
+        self.assertEqual(self.fake.sent[0], ("b" * 32, "draw_guess", payload))
+        self.assertTrue(wait_until(lambda: not self.fake.events.empty(), timeout=2.0))
+        self.lan._poll()
+        self.assertIn("已把画作发给「小红」", self.window._bubble.label.text())
+
     def test_new_action_outcomes_bubble_texts(self):
         self.lan._handle_outcome(LanOutcome("treat", "小红", True, "accepted", "fish_snack"))
         self.assertIn("已投喂「小红」小鱼干", self.window._bubble.label.text())
@@ -1193,7 +1279,7 @@ class LanControllerTests(unittest.TestCase):
         red_menu = submenu_by_text(lan_menu, "小红（在线 · 摸鱼中）")
         self.assertEqual(
             action_texts(red_menu),
-            ["戳一戳", "逗噜棒", "投喂", "恶作剧", "发消息…", "过去串门", "提醒更新"],
+            ["戳一戳", "逗噜棒", "你画我猜", "投喂", "恶作剧", "发消息…", "过去串门", "提醒更新"],
         )
         next(action for action in red_menu.actions() if action.text() == "过去串门").trigger()
         self.assertTrue(wait_until(lambda: self.fake.sent, timeout=2.0))
@@ -1565,6 +1651,140 @@ class LanDialogAndGuestTests(unittest.TestCase):
         loop.exec()
         self.assertTrue(finished)
         self.assertFalse(guest.isVisible())
+
+
+class DrawGuessTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_draw_payload_round_trip_request_and_limits(self):
+        strokes = [
+            {"color": 1, "points": [(10, 20), (40, 60), (240, 250)]},
+            {"color": 6, "points": [(100, 100)]},
+        ]
+        payload = encode_draw_payload("奶茶", ["咖啡", "奶茶", "蛋糕"], strokes)
+        decoded = decode_draw_payload(payload)
+        self.assertEqual(decoded["answer"], "奶茶")
+        self.assertEqual(decoded["options"], ["咖啡", "奶茶", "蛋糕"])
+        self.assertEqual(decoded["strokes"], strokes)
+        self.assertLess(len(encode_line(payload)), MAX_LINE_BYTES)
+
+        request = build_request(new_request_id(), "a" * 32, "小明", "draw_guess", payload)
+        parsed = parse_request(request)
+        self.assertEqual(parsed["text"], payload)
+        self.assertEqual(clean_request_text("draw_guess", payload), payload)
+        self.assertEqual(clean_request_text("poke", "x" * 5000), "x" * 60)
+        self.assertEqual(clean_request_text("draw_guess", "x" * 5000), "x" * MAX_DRAW_GUESS_LENGTH)
+
+        # 超长笔迹自动截断，不影响解码
+        huge = [{"color": 2, "points": [(i % 256, (i // 256) % 256) for i in range(500)]} for _ in range(30)]
+        limited = encode_draw_payload("奶茶", ["咖啡", "奶茶", "蛋糕"], huge)
+        self.assertLessEqual(len(limited.encode("utf-8")), MAX_DRAW_GUESS_LENGTH)
+        self.assertIsNotNone(decode_draw_payload(limited))
+        self.assertGreater(len(decode_draw_payload(limited)["strokes"]), 0)
+        # 非法载荷
+        for bad in ("", "奶茶|咖啡/奶茶", "奶茶|咖啡/奶茶/蛋糕|xx;1,2", "奶茶|咖啡/咖啡/蛋糕|", "奶茶|咖啡/奶茶/蛋糕|c9;1,2", "奶茶|咖啡/奶茶/蛋糕|c0;999,1"):
+            self.assertIsNone(decode_draw_payload(bad))
+        self.assertIsNone(parse_request(build_request(new_request_id(), "a" * 32, "小明", "draw_guess", "bad")))
+
+    def test_random_draw_words_has_three_unique_options(self):
+        for _ in range(20):
+            answer, options = random_draw_words()
+            self.assertIn(answer, options)
+            self.assertEqual(len(set(options)), 3)
+
+    def test_draw_canvas_records_strokes_and_read_only(self):
+        canvas = DrawCanvas()
+        canvas.resize(280, 280)
+        canvas.show()
+        QApplication.processEvents()
+        try:
+            def send(kind, point, button, buttons):
+                local = QPointF(*point)
+                global_pos = QPointF(canvas.mapToGlobal(QPoint(int(point[0]), int(point[1]))))
+                event = QMouseEvent(kind, local, global_pos, button, buttons, Qt.NoModifier)
+                QApplication.sendEvent(canvas, event)
+
+            send(QEvent.MouseButtonPress, (20, 30), Qt.LeftButton, Qt.LeftButton)
+            send(QEvent.MouseMove, (60, 90), Qt.NoButton, Qt.LeftButton)
+            send(QEvent.MouseButtonRelease, (60, 90), Qt.LeftButton, Qt.NoButton)
+            self.assertEqual(len(canvas.strokes), 1)
+            self.assertEqual(canvas.strokes[0]["color"], 0)
+            self.assertGreaterEqual(len(canvas.strokes[0]["points"]), 2)
+            self.assertFalse(canvas.is_empty)
+            canvas.grab()
+            canvas.clear()
+            self.assertTrue(canvas.is_empty)
+        finally:
+            canvas.close()
+
+        readonly = DrawCanvas([{"color": 3, "points": [(1, 1), (5, 5)]}], read_only=True)
+        readonly.show()
+        QApplication.processEvents()
+        try:
+            send_ro = QMouseEvent(
+                QEvent.MouseButtonPress,
+                QPointF(10, 10),
+                QPointF(readonly.mapToGlobal(QPoint(10, 10))),
+                Qt.LeftButton,
+                Qt.LeftButton,
+                Qt.NoModifier,
+            )
+            QApplication.sendEvent(readonly, send_ro)
+            self.assertEqual(len(readonly.strokes), 1)
+        finally:
+            readonly.close()
+
+    def test_draw_board_dialog_payload_and_word_swap(self):
+        dialog = DrawBoardDialog("奶茶", ["咖啡", "奶茶", "蛋糕"])
+        try:
+            self.assertEqual(dialog.word_label.text(), "你要画：奶茶")
+            self.assertEqual(dialog.timer_label.text(), "剩余 30 秒")
+            dialog.canvas.strokes = [{"color": 2, "points": [(10, 10), (80, 80)]}]
+            decoded = decode_draw_payload(dialog.payload())
+            self.assertEqual(decoded["answer"], "奶茶")
+            self.assertEqual(decoded["strokes"], dialog.canvas.strokes)
+            dialog._select_color(6)
+            self.assertEqual(dialog.canvas.color, 6)
+            for _ in range(12):
+                dialog._swap_words()
+                if dialog.answer != "奶茶":
+                    break
+            self.assertNotEqual(dialog.word_label.text(), "你要画：奶茶")
+            self.assertTrue(dialog.canvas.is_empty)
+            dialog._tick()
+            self.assertEqual(dialog.timer_label.text(), "剩余 29 秒")
+        finally:
+            dialog._timer.stop()
+            dialog.close()
+
+    def test_draw_guess_dialog_correct_wrong_and_reveal(self):
+        drawing = {
+            "answer": "奶茶",
+            "options": ["咖啡", "奶茶", "蛋糕"],
+            "strokes": [{"color": 1, "points": [(10, 10), (80, 80)]}],
+        }
+        dialog = DrawGuessDialog("小红", drawing)
+        try:
+            buttons = {b.text(): b for b in dialog.option_buttons}
+            buttons["咖啡"].click()
+            self.assertEqual(dialog.result(), (False, "奶茶", ""))
+            self.assertFalse(buttons["咖啡"].isEnabled())
+            self.assertIn("还有 2 次机会", dialog.status_label.text())
+            buttons["奶茶"].click()
+            self.assertEqual(dialog.result(), (True, "奶茶", "奶茶"))
+        finally:
+            dialog.close()
+
+        dialog2 = DrawGuessDialog("小红", drawing)
+        try:
+            buttons = {b.text(): b for b in dialog2.option_buttons}
+            buttons["蛋糕"].click()
+            buttons["咖啡"].click()
+            self.assertEqual(dialog2.result(), (False, "奶茶", ""))
+        finally:
+            dialog2.close()
 
 
 if __name__ == "__main__":
