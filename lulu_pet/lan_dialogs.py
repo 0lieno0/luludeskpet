@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
 )
 
 from .dialog_drag import DraggableDialogMixin
-from .lan_protocol import MAX_MESSAGE_LENGTH, MAX_NAME_LENGTH, clean_text
+from .lan_protocol import MAX_MESSAGE_LENGTH, MAX_MOOD_LENGTH, MAX_NAME_LENGTH, clean_mood, clean_text
 
 
 LULU_LAN_DIALOG_STYLE = """
@@ -103,6 +103,20 @@ QPushButton#closeButton {
 QPushButton#closeButton:hover {
     background-color: #F7D9A8;
 }
+
+QPushButton#presetButton {
+    background-color: #FFEBC7;
+    color: #5C3A27;
+    border: 1px solid #D8B487;
+    min-width: 0;
+    min-height: 22px;
+    padding: 3px 9px;
+    font-size: 12px;
+}
+
+QPushButton#presetButton:hover {
+    background-color: #F7D9A8;
+}
 """
 
 
@@ -111,7 +125,12 @@ CONSENT_TEXT = {
     "cat_toy": "「{name}」想拿逗噜棒逗逗你",
     "message": "「{name}」想对你说句话：",
     "visit": "「{name}」的噜噜想来你的桌面串门一会儿",
+    "treat": "「{name}」想投喂你一份小零食",
+    "prank": "「{name}」想对你恶作剧一下",
+    "remind_update": "「{name}」提醒你更新版本",
 }
+
+MOOD_PRESETS = ("摸鱼中", "干饭中", "别烦我")
 
 
 class _LanDialogBase(DraggableDialogMixin, QDialog):
@@ -255,3 +274,48 @@ class LanNameDialog(_LanDialogBase):
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return ""
         return dialog.name()
+
+
+class LanMoodDialog(_LanDialogBase):
+    """设置心情签名：留空保存表示清除，取消返回 None。"""
+
+    def __init__(self, current_mood: str = "", parent: QWidget | None = None):
+        super().__init__("我的心情", parent)
+        hint = QLabel(
+            f"局域网小伙伴会在列表里看到你的心情（最多 {MAX_MOOD_LENGTH} 字，留空则不显示）",
+            self,
+        )
+        hint.setObjectName("hintLabel")
+        hint.setWordWrap(True)
+
+        self.input = QLineEdit(self)
+        self.input.setObjectName("lanInput")
+        self.input.setMaxLength(MAX_MOOD_LENGTH)
+        self.input.setPlaceholderText("例如：摸鱼中 / 干饭中 / 别烦我")
+        self.input.setText(current_mood or "")
+        self.input.returnPressed.connect(self.accept)
+
+        presets = QHBoxLayout()
+        presets.setSpacing(6)
+        for preset in MOOD_PRESETS:
+            chip = QPushButton(preset, self)
+            chip.setObjectName("presetButton")
+            chip.setCursor(Qt.PointingHandCursor)
+            chip.clicked.connect(lambda checked=False, text=preset: self.input.setText(text))
+            presets.addWidget(chip)
+
+        self.body.addWidget(hint)
+        self.body.addWidget(self.input)
+        self.body.addLayout(presets)
+        self.add_buttons("取消", "保存")
+        self.center_on_screen()
+
+    def mood(self) -> str:
+        return clean_mood(self.input.text())
+
+    @classmethod
+    def get_mood(cls, current_mood: str, parent: QWidget | None = None) -> str | None:
+        dialog = cls(current_mood, parent)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return None
+        return dialog.mood()

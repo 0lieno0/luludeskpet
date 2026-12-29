@@ -16,14 +16,16 @@ from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, Qt
 from PySide6.QtGui import QMouseEvent
 from PySide6.QtWidgets import QApplication, QPushButton
 
+from lulu_pet import __version__
 from lulu_pet.lan_controller import (
     CAT_TOY_BUBBLE_DURATION_MS,
     LAN_BUBBLE_DURATION_MS,
     POKE_BUBBLE_DURATION_MS,
+    PRANK_DURATION_MS,
     LanController,
 )
 import lulu_pet.lan_controller as lan_controller_module
-from lulu_pet.lan_dialogs import LanConsentDialog, LanMessageDialog, LanNameDialog
+from lulu_pet.lan_dialogs import LanConsentDialog, LanMessageDialog, LanMoodDialog, LanNameDialog
 from lulu_pet.lan_guest import (
     GUEST_DEFAULT_HOLD_MS,
     GUEST_TAG_HEIGHT,
@@ -34,21 +36,30 @@ from lulu_pet.lan_guest import (
 )
 from lulu_pet.lan_protocol import (
     DEFAULT_CHARACTER_FILE,
+    DEFAULT_PRANK,
+    DEFAULT_TREAT,
     LAN_MAGIC,
+    LAN_PRANKS,
     LAN_PROTOCOL_VERSION,
+    LAN_TREATS,
     MAX_DATAGRAM_BYTES,
     MAX_CHARACTER_TRANSFER_BYTES,
     MAX_LINE_BYTES,
     MAX_MESSAGE_LENGTH,
+    MAX_MOOD_LENGTH,
     build_beacon,
     build_request,
     build_response,
     clean_character_file,
     clean_character_sha256,
     clean_character_size,
+    clean_mood,
     clean_name,
+    clean_prank,
     clean_scale_percent,
     clean_text,
+    clean_treat,
+    clean_version,
     decode_json_line,
     encode_line,
     new_peer_id,
@@ -56,6 +67,7 @@ from lulu_pet.lan_protocol import (
     parse_beacon,
     parse_request,
     parse_response,
+    version_key,
 )
 from lulu_pet.lan_service import IncomingRequest, LanOutcome, LanPeer, LanService
 from lulu_pet.lan_store import LanIdentity, LanStore
@@ -86,6 +98,7 @@ class LanProtocolTests(unittest.TestCase):
             {
                 "peer_id": "a" * 32,
                 "name": "小明",
+                "mood": "",
                 "character_file": "640 (1).gif",
                 "scale_percent": 180,
                 "tcp_port": 50001,
@@ -254,6 +267,49 @@ class LanProtocolTests(unittest.TestCase):
         self.assertRegex(new_peer_id(), r"^[0-9a-f]{32}$")
         self.assertRegex(new_request_id(), r"^[0-9a-f]{32}$")
 
+    def test_mood_signature_round_trip_and_clamping(self):
+        self.assertEqual(clean_mood("  摸\n鱼中  "), "摸 鱼中")
+        self.assertEqual(clean_mood("噜" * 30), "噜" * MAX_MOOD_LENGTH)
+        self.assertEqual(clean_mood(None), "")
+        self.assertEqual(clean_mood("   "), "")
+
+        raw = build_beacon("a" * 32, "小明", "qq_lulu_12.gif", 50001, mood="  干饭中 ")
+        self.assertEqual(parse_beacon(encode_line(raw))["mood"], "干饭中")
+        # 旧版信标不带 mood 字段时按空心情处理
+        legacy = {k: v for k, v in raw.items() if k != "mood"}
+        self.assertEqual(parse_beacon(encode_line(legacy))["mood"], "")
+
+    def test_treat_prank_and_remind_update_requests(self):
+        treat = parse_request(build_request("req-" + "1" * 8, "b" * 32, "小红", "treat", "fish_snack"))
+        self.assertEqual((treat["action"], treat["text"]), ("treat", "fish_snack"))
+        default_treat = parse_request(build_request("req-" + "2" * 8, "b" * 32, "小红", "treat", "poison"))
+        self.assertEqual(default_treat["text"], DEFAULT_TREAT)
+        self.assertEqual(clean_treat("cake"), "cake")
+        self.assertEqual(clean_treat("poison"), "")
+
+        prank = parse_request(build_request("req-" + "3" * 8, "b" * 32, "小红", "prank", "santa_hat"))
+        self.assertEqual((prank["action"], prank["text"]), ("prank", "santa_hat"))
+        default_prank = parse_request(build_request("req-" + "4" * 8, "b" * 32, "小红", "prank", "bomb"))
+        self.assertEqual(default_prank["text"], DEFAULT_PRANK)
+        self.assertEqual(clean_prank("note"), "note")
+        self.assertEqual(clean_prank("bomb"), "")
+        self.assertIn("milk_tea", LAN_TREATS)
+        self.assertIn("sunglasses", LAN_PRANKS)
+
+        remind = parse_request(build_request("req-" + "5" * 8, "b" * 32, "小红", "remind_update", "v1.24"))
+        self.assertEqual((remind["action"], remind["text"]), ("remind_update", "1.24"))
+        empty_remind = parse_request(build_request("req-" + "6" * 8, "b" * 32, "小红", "remind_update", "bad"))
+        self.assertEqual(empty_remind["text"], "")
+        self.assertEqual(clean_version(" V1.24 "), "1.24")
+        self.assertEqual(clean_version("1.24.0"), "1.24.0")
+        for bad in ("", "v", "abc", "1.2.3.4", "9999.0", "1.x", None, 123):
+            with self.subTest(bad=bad):
+                self.assertEqual(clean_version(bad), "")
+        self.assertEqual(version_key("1.24"), (1, 24, 0))
+        self.assertEqual(version_key("v1.9"), (1, 9, 0))
+        self.assertLess(version_key("1.9"), version_key("1.10"))
+        self.assertEqual(version_key("bad"), ())
+
 
 class LanStoreTests(unittest.TestCase):
     def test_missing_file_creates_stable_identity(self):
@@ -278,6 +334,20 @@ class LanStoreTests(unittest.TestCase):
             loaded = store.load()
             self.assertEqual(loaded.peer_id, identity.peer_id)
             self.assertEqual(loaded.display_name, "噜" * 16)
+
+    def test_mood_round_trips_and_is_clamped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "lan.json"
+            store = LanStore(path)
+            identity = LanIdentity(peer_id=new_peer_id(), display_name="小红", mood="  " + "摸" * 20)
+            store.save(identity)
+            loaded = store.load()
+            self.assertEqual(loaded.mood, "摸" * MAX_MOOD_LENGTH)
+            self.assertEqual(loaded.display_name, "小红")
+
+            # 旧版 lan.json 没有 mood 字段时按未设置处理
+            path.write_text(json.dumps({"peer_id": identity.peer_id, "display_name": "小红"}), encoding="utf-8")
+            self.assertEqual(LanStore(path).load().mood, "")
 
     def test_corrupt_file_is_recovered(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -344,6 +414,21 @@ class LanServiceLoopbackTests(unittest.TestCase):
             wait_until(lambda: beta.peers() and beta.peers()[0].character_scale_percent == 160, timeout=4.0)
         )
         self.assertEqual(beta.peers()[0].character_scale_percent, 160)
+
+    def test_beacon_advertises_mood_signature(self):
+        alpha, beta = self._start_pair()
+        alpha.set_identity(
+            LanIdentity(
+                peer_id=alpha.identity.peer_id,
+                display_name=alpha.identity.display_name,
+                mood="摸鱼中",
+            )
+        )
+        alpha.announce()
+        self.assertTrue(
+            wait_until(lambda: beta.peers() and beta.peers()[0].mood == "摸鱼中", timeout=4.0)
+        )
+        self.assertEqual(beta.peers()[0].mood, "摸鱼中")
 
     def test_poke_request_waits_for_consent_and_returns_accepted(self):
         alpha, beta = self._start_pair()
@@ -541,8 +626,9 @@ def _peer(
     status: str = "online",
     character: str = "640 (1).gif",
     scale: int = 100,
+    mood: str = "",
 ) -> LanPeer:
-    return LanPeer(peer_id, name, "127.0.0.1", 50001, character, status, time.monotonic(), scale)
+    return LanPeer(peer_id, name, "127.0.0.1", 50001, character, status, time.monotonic(), scale, mood)
 
 
 class LanControllerTests(unittest.TestCase):
@@ -733,6 +819,157 @@ class LanControllerTests(unittest.TestCase):
         self.assertFalse(self.window._laser_dot.isVisible())
         self.assertEqual(self.window.motion.mode, MotionMode.FLYING)
 
+    def test_treat_is_auto_accepted_and_pet_hops_happily_keeping_character(self):
+        calls = self._ask_returning(False)
+        self.window.set_character_scale_percent(125, save=False)
+        body = self.window._character_assets["body"]
+        self.window._set_body_character(body, save=False)
+        character_key_before = self.window._character_key
+        size_before = (self.window.width(), self.window.height())
+        with mock.patch("lulu_pet.pet_window.time.monotonic", return_value=10.0):
+            self.fake.events.put(
+                ("incoming", IncomingRequest("req-66666661", _peer(), "treat", "milk_tea"))
+            )
+            self.lan._poll()
+
+        self.assertEqual(calls, [])
+        self.assertEqual(self.fake.responded, [("req-66666661", True, "accepted")])
+        self.assertIn("投喂了你一份奶茶", self.window._bubble.label.text())
+        self.assertEqual(self.window._bubble._timer.interval(), LAN_BUBBLE_DURATION_MS)
+        self.assertTrue(self.window._hop_active)
+        self.assertEqual((self.window.width(), self.window.height()), size_before)
+        self.assertEqual(self.window._character_assets["body"], body)
+        self.assertEqual(self.window._character_key, character_key_before)
+        # 开心跳两下：中途窗口被抬高，结束后回到地面且不残留偏移
+        with mock.patch("lulu_pet.pet_window.time.monotonic", return_value=10.3):
+            self.window._on_tick()
+        self.assertGreater(self.window._hop_offset, 0)
+        self.assertEqual(self.window.y(), self.window.motion.y - self.window._hop_offset)
+        with mock.patch("lulu_pet.pet_window.time.monotonic", return_value=11.4):
+            self.window._on_tick()
+        self.assertFalse(self.window._hop_active)
+        self.assertEqual(self.window._hop_offset, 0)
+        self.assertEqual(self.window._hop_applied, 0)
+        self.assertEqual(self.window.y(), self.window.motion.y)
+        self.assertEqual((self.window.width(), self.window.height()), size_before)
+
+    def test_treat_uses_default_snack_and_wakes_resting_pet(self):
+        self.window.trigger_rest()
+        self.assertTrue(self.window._resting)
+        self.fake.events.put(("incoming", IncomingRequest("req-66666662", _peer(), "treat", "")))
+        self.lan._poll()
+        self.assertFalse(self.window._resting)
+        self.assertIn("小零食", self.window._bubble.label.text())
+        self.assertTrue(self.window._hop_active)
+
+    def test_prank_is_auto_accepted_and_clears_after_fifteen_seconds(self):
+        calls = self._ask_returning(False)
+        size_before = (self.window.width(), self.window.height())
+        with mock.patch("lulu_pet.pet_window.time.monotonic", return_value=100.0):
+            self.fake.events.put(
+                ("incoming", IncomingRequest("req-77777771", _peer(), "prank", "santa_hat"))
+            )
+            self.lan._poll()
+
+        self.assertEqual(calls, [])
+        self.assertEqual(self.fake.responded, [("req-77777771", True, "accepted")])
+        self.assertEqual(self.window._prank_kind, "santa_hat")
+        self.assertEqual(PRANK_DURATION_MS, 15000)
+        self.assertTrue(self.window._prank_timer.isActive())
+        self.assertEqual(self.window._prank_timer.interval(), PRANK_DURATION_MS)
+        self.assertIn("恶作剧", self.window._bubble.label.text())
+        self.assertIn("圣诞帽", self.window._bubble.label.text())
+        self.assertIn("15 秒", self.window._bubble.label.text())
+        self.assertEqual((self.window.width(), self.window.height()), size_before)
+        # 覆盖层绘制不报错
+        for kind in ("sunglasses", "santa_hat", "note"):
+            self.window.trigger_prank(kind)
+            self.window.grab()
+        with mock.patch("lulu_pet.pet_window.time.monotonic", return_value=100.0):
+            self.window.trigger_prank("santa_hat")
+        with mock.patch("lulu_pet.pet_window.time.monotonic", return_value=115.5):
+            self.window._on_tick()
+        self.assertEqual(self.window._prank_kind, "")
+        self.assertFalse(self.window._prank_timer.isActive())
+        self.assertEqual((self.window.width(), self.window.height()), size_before)
+
+    def test_prank_invalid_kind_falls_back_and_is_cleared_by_rest_or_focus(self):
+        self.window.trigger_prank("bomb")
+        self.assertEqual(self.window._prank_kind, "sunglasses")
+        self.window.trigger_rest()
+        self.assertEqual(self.window._prank_kind, "")
+        self.window.trigger_prank("note")
+        self.window.trigger_focus_mode()
+        self.assertEqual(self.window._prank_kind, "")
+        self.window.end_focus_mode()
+        self.window.trigger_prank("sunglasses")
+        self.window.hide()
+        self.assertEqual(self.window._prank_kind, "")
+        self.window.show()
+
+    def test_remind_update_bubbles_with_version_comparison(self):
+        calls = self._ask_returning(False)
+        self.fake.events.put(
+            ("incoming", IncomingRequest("req-88888881", _peer(), "remind_update", "99.0"))
+        )
+        self.lan._poll()
+        self.assertEqual(calls, [])
+        self.assertEqual(self.fake.responded, [("req-88888881", True, "accepted")])
+        bubble_text = self.window._bubble.label.text()
+        self.assertIn("提醒你更新版本", bubble_text)
+        self.assertIn("v99.0", bubble_text)
+        self.assertIn(f"v{__version__}", bubble_text)
+        self.assertIn("检查更新", bubble_text)
+
+        self.fake.events.put(
+            ("incoming", IncomingRequest("req-88888882", _peer(), "remind_update", "1.0"))
+        )
+        self.lan._poll()
+        self.assertIn("已不低于", self.window._bubble.label.text())
+
+        self.fake.events.put(
+            ("incoming", IncomingRequest("req-88888883", _peer(), "remind_update", ""))
+        )
+        self.lan._poll()
+        self.assertIn("检查更新", self.window._bubble.label.text())
+        self.assertNotIn("v", self.window._bubble.label.text().replace("「小红」", ""))
+
+    def test_new_action_outcomes_bubble_texts(self):
+        self.lan._handle_outcome(LanOutcome("treat", "小红", True, "accepted", "fish_snack"))
+        self.assertIn("已投喂「小红」小鱼干", self.window._bubble.label.text())
+        self.lan._handle_outcome(LanOutcome("prank", "小红", True, "accepted", "note"))
+        self.assertIn("已对「小红」恶作剧：纸条", self.window._bubble.label.text())
+        self.lan._handle_outcome(LanOutcome("remind_update", "小红", True, "accepted", __version__))
+        self.assertIn("已提醒「小红」更新版本", self.window._bubble.label.text())
+        # 对端版本较旧不认识新动作
+        self.lan._handle_outcome(LanOutcome("cat_toy", "小红", False, "bad_response"))
+        self.assertIn("版本较旧", self.window._bubble.label.text())
+        self.lan._handle_outcome(LanOutcome("treat", "小红", False, "rate_limited", "milk_tea"))
+        self.assertIn("操作太快", self.window._bubble.label.text())
+
+    def test_send_treat_prank_and_remind_update_in_background(self):
+        peer = _peer()
+        self.lan.treat(peer, "cake")
+        self.assertTrue(wait_until(lambda: self.fake.sent, timeout=2.0))
+        self.assertEqual(self.fake.sent[0], (peer.peer_id, "treat", "cake"))
+        self.assertTrue(wait_until(lambda: not self.fake.events.empty(), timeout=2.0))
+        self.lan._poll()
+        self.assertIn("已投喂「小红」小蛋糕", self.window._bubble.label.text())
+
+        self.lan.prank(peer, "sunglasses")
+        self.assertTrue(wait_until(lambda: len(self.fake.sent) >= 2, timeout=2.0))
+        self.assertEqual(self.fake.sent[1], (peer.peer_id, "prank", "sunglasses"))
+        self.assertTrue(wait_until(lambda: not self.fake.events.empty(), timeout=2.0))
+        self.lan._poll()
+        self.assertIn("已对「小红」恶作剧：墨镜", self.window._bubble.label.text())
+
+        self.lan.remind_update(peer)
+        self.assertTrue(wait_until(lambda: len(self.fake.sent) >= 3, timeout=2.0))
+        self.assertEqual(self.fake.sent[2], (peer.peer_id, "remind_update", __version__))
+        self.assertTrue(wait_until(lambda: not self.fake.events.empty(), timeout=2.0))
+        self.lan._poll()
+        self.assertIn("已提醒「小红」更新版本", self.window._bubble.label.text())
+
     def test_message_is_auto_accepted_without_consent_dialog(self):
         calls = self._ask_returning(False)
         self.fake.events.put(("incoming", IncomingRequest("req-22222222", _peer(), "message", "你好")))
@@ -910,18 +1147,25 @@ class LanControllerTests(unittest.TestCase):
             lan_controller_module.LanMessageDialog.get_text = original
 
     def test_lan_menu_lists_peers_and_triggers_actions(self):
-        self.fake.peer_list = [_peer("b" * 32, "小红", "online"), _peer("c" * 32, "小蓝", "focus")]
+        self.fake.peer_list = [
+            _peer("b" * 32, "小红", "online", mood="摸鱼中"),
+            _peer("c" * 32, "小蓝", "focus"),
+        ]
         menu = self.window.context_menu()
         lan_menu = submenu_by_text(menu, "局域网小伙伴")
 
         texts = action_texts(lan_menu)
-        self.assertIn("小红（在线）", texts)
+        self.assertIn("小红（在线 · 摸鱼中）", texts)
         self.assertIn("小蓝（专注中）", texts)
         self.assertIn("刷新小伙伴", texts)
         self.assertTrue(any(text.startswith("我的昵称：") for text in texts))
+        self.assertTrue(any(text.startswith("我的心情：") for text in texts))
 
-        red_menu = submenu_by_text(lan_menu, "小红（在线）")
-        self.assertEqual(action_texts(red_menu), ["戳一戳", "逗噜棒", "发消息…", "过去串门"])
+        red_menu = submenu_by_text(lan_menu, "小红（在线 · 摸鱼中）")
+        self.assertEqual(
+            action_texts(red_menu),
+            ["戳一戳", "逗噜棒", "投喂", "恶作剧", "发消息…", "过去串门", "提醒更新"],
+        )
         next(action for action in red_menu.actions() if action.text() == "过去串门").trigger()
         self.assertTrue(wait_until(lambda: self.fake.sent, timeout=2.0))
         self.assertEqual(self.fake.sent[0][1], "visit")
@@ -930,6 +1174,74 @@ class LanControllerTests(unittest.TestCase):
         next(action for action in red_menu.actions() if action.text() == "逗噜棒").trigger()
         self.assertTrue(wait_until(lambda: len(self.fake.sent) >= 2, timeout=2.0))
         self.assertEqual(self.fake.sent[1][1], "cat_toy")
+
+        treat_menu = submenu_by_text(red_menu, "投喂")
+        self.assertEqual(action_texts(treat_menu), ["奶茶", "小鱼干", "小蛋糕", "冰淇淋", "咖啡"])
+        next(action for action in treat_menu.actions() if action.text() == "奶茶").trigger()
+        self.assertTrue(wait_until(lambda: len(self.fake.sent) >= 3, timeout=2.0))
+        self.assertEqual(self.fake.sent[2], ("b" * 32, "treat", "milk_tea"))
+
+        prank_menu = submenu_by_text(red_menu, "恶作剧")
+        self.assertEqual(action_texts(prank_menu), ["墨镜", "圣诞帽", "纸条"])
+        next(action for action in prank_menu.actions() if action.text() == "纸条").trigger()
+        self.assertTrue(wait_until(lambda: len(self.fake.sent) >= 4, timeout=2.0))
+        self.assertEqual(self.fake.sent[3], ("b" * 32, "prank", "note"))
+
+        next(action for action in red_menu.actions() if action.text() == "提醒更新").trigger()
+        self.assertTrue(wait_until(lambda: len(self.fake.sent) >= 5, timeout=2.0))
+        self.assertEqual(self.fake.sent[4], ("b" * 32, "remind_update", __version__))
+
+    def test_edit_mood_persists_broadcasts_and_keeps_name(self):
+        original = lan_controller_module.LanMoodDialog.get_mood
+        lan_controller_module.LanMoodDialog.get_mood = classmethod(
+            lambda cls, current, parent=None: "  干饭中 "
+        )
+        try:
+            self.lan.edit_mood()
+        finally:
+            lan_controller_module.LanMoodDialog.get_mood = original
+
+        self.assertEqual(self.lan.identity.mood, "干饭中")
+        self.assertEqual(self.fake.identity.mood, "干饭中")
+        self.assertEqual(self.fake.announced, 1)
+        self.assertEqual(self.store.load().mood, "干饭中")
+        self.assertIn("干饭中", self.window._bubble.label.text())
+        lan_menu = submenu_by_text(self.window.context_menu(), "局域网小伙伴")
+        self.assertIn("我的心情：干饭中…", action_texts(lan_menu))
+
+        # 改昵称不会把心情弄丢
+        original_name = lan_controller_module.LanNameDialog.get_name
+        lan_controller_module.LanNameDialog.get_name = classmethod(
+            lambda cls, current, parent=None: "小噜"
+        )
+        try:
+            self.lan.edit_display_name()
+        finally:
+            lan_controller_module.LanNameDialog.get_name = original_name
+        self.assertEqual(self.lan.identity.display_name, "小噜")
+        self.assertEqual(self.lan.identity.mood, "干饭中")
+        self.assertEqual(self.store.load().mood, "干饭中")
+
+        # 取消编辑不改变心情；留空保存表示清除
+        lan_controller_module.LanMoodDialog.get_mood = classmethod(
+            lambda cls, current, parent=None: None
+        )
+        try:
+            self.lan.edit_mood()
+        finally:
+            lan_controller_module.LanMoodDialog.get_mood = original
+        self.assertEqual(self.lan.identity.mood, "干饭中")
+
+        lan_controller_module.LanMoodDialog.get_mood = classmethod(
+            lambda cls, current, parent=None: ""
+        )
+        try:
+            self.lan.edit_mood()
+        finally:
+            lan_controller_module.LanMoodDialog.get_mood = original
+        self.assertEqual(self.lan.identity.mood, "")
+        self.assertEqual(self.store.load().mood, "")
+        self.assertIn("已清除心情签名", self.window._bubble.label.text())
 
     def test_empty_peer_list_shows_hint(self):
         menu = self.window.context_menu()
@@ -1014,6 +1326,23 @@ class LanDialogAndGuestTests(unittest.TestCase):
         self.assertEqual(dialog.input.text(), "旧名字")
         buttons = {button.objectName(): button.text() for button in dialog.findChildren(QPushButton)}
         self.assertEqual(buttons.get("primaryButton"), "保存")
+
+    def test_mood_dialog_limit_presets_and_cleaning(self):
+        dialog = LanMoodDialog("摸鱼中")
+        self.assertEqual(dialog.input.maxLength(), MAX_MOOD_LENGTH)
+        self.assertEqual(dialog.input.text(), "摸鱼中")
+        self.assertEqual(dialog.mood(), "摸鱼中")
+        presets = [b for b in dialog.findChildren(QPushButton) if b.objectName() == "presetButton"]
+        self.assertEqual([b.text() for b in presets], ["摸鱼中", "干饭中", "别烦我"])
+        next(b for b in presets if b.text() == "别烦我").click()
+        self.assertEqual(dialog.mood(), "别烦我")
+        dialog.input.setText("  干\n饭中  ")
+        self.assertEqual(dialog.mood(), "干 饭中")
+        dialog.input.setText("   ")
+        self.assertEqual(dialog.mood(), "")
+        buttons = {button.objectName(): button.text() for button in dialog.findChildren(QPushButton)}
+        self.assertEqual(buttons.get("primaryButton"), "保存")
+        self.assertEqual(buttons.get("secondaryButton"), "取消")
 
     def _drag(self, dialog, delta=QPoint(36, 24)):
         dialog.show()

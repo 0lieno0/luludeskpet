@@ -19,6 +19,7 @@ DEFAULT_DISCOVERY_PORT = 45811
 MAX_DATAGRAM_BYTES = 2048
 MAX_LINE_BYTES = 4096
 MAX_NAME_LENGTH = 16
+MAX_MOOD_LENGTH = 12
 MAX_MESSAGE_LENGTH = 60
 MAX_CHARACTER_TRANSFER_BYTES = 25 * 1024 * 1024
 PROMPT_RATE_LIMIT = 4
@@ -26,13 +27,29 @@ PROMPT_RATE_WINDOW_SECONDS = 30.0
 CONSENT_TIMEOUT_SECONDS = 35.0
 REQUEST_TIMEOUT_SECONDS = 40.0
 
-LAN_ACTIONS = ("poke", "message", "visit", "cat_toy")
+LAN_ACTIONS = ("poke", "message", "visit", "cat_toy", "treat", "prank", "remind_update")
 LAN_STATUSES = ("online", "focus", "rest")
+LAN_TREATS = {
+    "milk_tea": "奶茶",
+    "fish_snack": "小鱼干",
+    "cake": "小蛋糕",
+    "ice_cream": "冰淇淋",
+    "coffee": "咖啡",
+}
+DEFAULT_TREAT = "milk_tea"
+LAN_PRANKS = {
+    "sunglasses": "墨镜",
+    "santa_hat": "圣诞帽",
+    "note": "纸条",
+}
+DEFAULT_PRANK = "sunglasses"
+PRANK_DURATION_SECONDS = 15.0
 DEFAULT_DISPLAY_NAME = "噜噜小伙伴"
 DEFAULT_CHARACTER_FILE = "qq_lulu_12.gif"
 
 _PEER_ID_PATTERN = re.compile(r"^[0-9a-f]{8,64}$")
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
+_VERSION_PATTERN = re.compile(r"^\d{1,3}(?:\.\d{1,3}){0,2}$")
 
 
 def new_peer_id() -> str:
@@ -113,6 +130,56 @@ def clean_text(value: Any) -> str:
     return text[:MAX_MESSAGE_LENGTH].strip()
 
 
+def clean_mood(value: Any) -> str:
+    """心情签名：短文本，允许为空（不展示）。"""
+    if not isinstance(value, str):
+        return ""
+    text = " ".join(_CONTROL_CHARS.sub(" ", value).split())
+    return text[:MAX_MOOD_LENGTH].strip()
+
+
+def clean_treat(value: Any) -> str:
+    return value if isinstance(value, str) and value in LAN_TREATS else ""
+
+
+def clean_prank(value: Any) -> str:
+    return value if isinstance(value, str) and value in LAN_PRANKS else ""
+
+
+def clean_version(value: Any) -> str:
+    """版本号清洗：允许 v1.24 或 1.24.0，返回不带 v 的规范形式；非法返回空串。"""
+    if not isinstance(value, str):
+        return ""
+    text = value.strip().lower()
+    if text.startswith("v"):
+        text = text[1:]
+    return text if _VERSION_PATTERN.fullmatch(text) else ""
+
+
+def version_key(value: Any) -> tuple[int, ...]:
+    """把版本号转成可比较的元组；非法版本号返回空元组。"""
+    text = clean_version(value)
+    if not text:
+        return ()
+    parts = [int(part) for part in text.split(".")]
+    while len(parts) < 3:
+        parts.append(0)
+    return tuple(parts)
+
+
+def _action_text(action: str, value: Any) -> str:
+    """按动作类型清洗请求里附带的 text 字段。"""
+    if action == "message":
+        return clean_text(value)
+    if action == "treat":
+        return clean_treat(value) or DEFAULT_TREAT
+    if action == "prank":
+        return clean_prank(value) or DEFAULT_PRANK
+    if action == "remind_update":
+        return clean_version(value)
+    return ""
+
+
 def clean_status(value: Any) -> str:
     return value if value in LAN_STATUSES else "online"
 
@@ -170,6 +237,7 @@ def build_beacon(
     tcp_port: int,
     status: str = "online",
     scale_percent: int = DEFAULT_CHARACTER_SCALE_PERCENT,
+    mood: str = "",
 ) -> dict[str, Any]:
     return {
         "magic": LAN_MAGIC,
@@ -177,6 +245,7 @@ def build_beacon(
         "kind": "beacon",
         "peer_id": peer_id,
         "name": clean_name(name),
+        "mood": clean_mood(mood),
         "character_file": clean_character_file(character_file) or DEFAULT_CHARACTER_FILE,
         "scale_percent": clean_scale_percent(scale_percent),
         "tcp_port": clean_port(tcp_port),
@@ -200,6 +269,7 @@ def parse_beacon(data: bytes) -> dict[str, Any] | None:
     return {
         "peer_id": peer_id,
         "name": clean_name(payload.get("name")),
+        "mood": clean_mood(payload.get("mood")),
         "character_file": clean_character_file(payload.get("character_file")) or DEFAULT_CHARACTER_FILE,
         "scale_percent": clean_scale_percent(payload.get("scale_percent")),
         "tcp_port": tcp_port,
@@ -228,7 +298,7 @@ def build_request(
         "character_file": clean_character_file(character_file) or DEFAULT_CHARACTER_FILE,
         "scale_percent": clean_scale_percent(scale_percent),
         "action": clean_action(action),
-        "text": clean_text(text) if action == "message" else "",
+        "text": _action_text(action, text),
     }
     # 自定义形象只在「过去串门」时随请求附带原始图片字节（紧跟在 JSON 行之后发送）。
     size = clean_character_size(character_size) if action == "visit" else 0
@@ -247,7 +317,7 @@ def parse_request(payload: Any) -> dict[str, Any] | None:
     action = clean_action(payload.get("action"))
     if request_id is None or peer_id is None or not action:
         return None
-    text = clean_text(payload.get("text")) if action == "message" else ""
+    text = _action_text(action, payload.get("text"))
     if action == "message" and not text:
         return None
     size = clean_character_size(payload.get("character_size")) if action == "visit" else 0

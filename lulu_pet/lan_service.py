@@ -46,6 +46,7 @@ class LanPeer:
     status: str
     last_seen: float
     character_scale_percent: int = DEFAULT_CHARACTER_SCALE_PERCENT
+    mood: str = ""
 
 
 @dataclass(frozen=True)
@@ -63,6 +64,7 @@ class LanOutcome:
     peer_name: str
     accepted: bool
     reason: str
+    detail: str = ""
 
 
 class _PendingResponse:
@@ -222,6 +224,7 @@ class LanService:
             tcp_port = self.tcp_port
             character_file = self.character_file
             scale_percent = self.character_scale_percent
+            mood = getattr(identity, "mood", "")
         beacon = build_beacon(
             identity.peer_id,
             identity.display_name,
@@ -229,6 +232,7 @@ class LanService:
             tcp_port,
             status,
             scale_percent,
+            mood,
         )
         return encode_line(beacon)
 
@@ -297,6 +301,7 @@ class LanService:
                 status=info["status"],
                 last_seen=now,
                 character_scale_percent=info["scale_percent"],
+                mood=info["mood"],
             )
             self._peers[info["peer_id"]] = peer
             last_reply = self._last_unicast_reply.get(info["peer_id"], 0.0)
@@ -412,6 +417,7 @@ class LanService:
                 status=known.status if known else "online",
                 last_seen=now,
                 character_scale_percent=request["scale_percent"],
+                mood=known.mood if known else "",
             )
             waiter = _PendingResponse()
             with self._lock:
