@@ -934,12 +934,38 @@ class LanControllerTests(unittest.TestCase):
         self.assertIn("检查更新", self.window._bubble.label.text())
         self.assertNotIn("v", self.window._bubble.label.text().replace("「小红」", ""))
 
+    def test_remind_update_message_compatible_with_old_clients(self):
+        calls = self._ask_returning(False)
+        prefix = lan_controller_module.REMIND_UPDATE_PREFIX
+        text = f"{prefix}我这边是 v99.0，右键「检查更新」升级一下吧～"
+        self.assertLessEqual(len(text), 60)
+        self.fake.events.put(
+            ("incoming", IncomingRequest("req-88888884", _peer(), "message", text))
+        )
+        self.lan._poll()
+        self.assertEqual(calls, [])
+        self.assertEqual(self.fake.responded, [("req-88888884", True, "accepted")])
+        bubble_text = self.window._bubble.label.text()
+        self.assertIn("提醒你更新版本", bubble_text)
+        self.assertIn("v99.0", bubble_text)
+        self.assertIn("检查更新", bubble_text)
+        # 普通消息保持原样，不会被误判成更新提醒
+        self.fake.events.put(
+            ("incoming", IncomingRequest("req-88888885", _peer(), "message", "晚上一起摸鱼呀"))
+        )
+        self.lan._poll()
+        self.assertEqual(self.window._bubble.label.text(), "「小红」对你说：晚上一起摸鱼呀")
+
     def test_new_action_outcomes_bubble_texts(self):
         self.lan._handle_outcome(LanOutcome("treat", "小红", True, "accepted", "fish_snack"))
         self.assertIn("已投喂「小红」小鱼干", self.window._bubble.label.text())
         self.lan._handle_outcome(LanOutcome("prank", "小红", True, "accepted", "note"))
         self.assertIn("已对「小红」恶作剧：纸条", self.window._bubble.label.text())
         self.lan._handle_outcome(LanOutcome("remind_update", "小红", True, "accepted", __version__))
+        self.assertIn("已提醒「小红」更新版本", self.window._bubble.label.text())
+        self.lan._handle_outcome(
+            LanOutcome("message", "小红", True, "accepted", "remind_update")
+        )
         self.assertIn("已提醒「小红」更新版本", self.window._bubble.label.text())
         # 对端版本较旧不认识新动作
         self.lan._handle_outcome(LanOutcome("cat_toy", "小红", False, "bad_response"))
@@ -965,7 +991,10 @@ class LanControllerTests(unittest.TestCase):
 
         self.lan.remind_update(peer)
         self.assertTrue(wait_until(lambda: len(self.fake.sent) >= 3, timeout=2.0))
-        self.assertEqual(self.fake.sent[2], (peer.peer_id, "remind_update", __version__))
+        self.assertEqual(
+            self.fake.sent[2],
+            (peer.peer_id, "message", lan_controller_module.REMIND_UPDATE_TEXT),
+        )
         self.assertTrue(wait_until(lambda: not self.fake.events.empty(), timeout=2.0))
         self.lan._poll()
         self.assertIn("已提醒「小红」更新版本", self.window._bubble.label.text())
@@ -1189,7 +1218,9 @@ class LanControllerTests(unittest.TestCase):
 
         next(action for action in red_menu.actions() if action.text() == "提醒更新").trigger()
         self.assertTrue(wait_until(lambda: len(self.fake.sent) >= 5, timeout=2.0))
-        self.assertEqual(self.fake.sent[4], ("b" * 32, "remind_update", __version__))
+        self.assertEqual(
+            self.fake.sent[4], ("b" * 32, "message", lan_controller_module.REMIND_UPDATE_TEXT)
+        )
 
     def test_edit_mood_persists_broadcasts_and_keeps_name(self):
         original = lan_controller_module.LanMoodDialog.get_mood

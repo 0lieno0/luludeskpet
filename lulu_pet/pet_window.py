@@ -982,24 +982,70 @@ class PetWindow(QWidget):
                 hx = cx + sign * w * 0.145 - lens_w * 0.22
                 painter.drawLine(QPointF(hx, eye_y - lens_h * 0.18), QPointF(hx + lens_w * 0.22, eye_y - lens_h * 0.28))
         elif self._prank_kind == "santa_hat":
-            hat_w = max(18.0, w * 0.42)
-            hat_h = max(14.0, h * 0.24)
+            # B 款：歪戴软钩帽（圆润弯钩帽身 + 云朵绒边 + 垂坠大绒球）
+            hat_w = max(18.0, w * 0.50)
+            hat_h = max(14.0, h * 0.30)
             hx = cx - hat_w * 0.50
             base_y = top + h * 0.28
             path = QPainterPath()
             path.moveTo(hx, base_y)
-            path.lineTo(hx + hat_w * 0.50, base_y - hat_h)
-            path.lineTo(hx + hat_w, base_y)
+            path.cubicTo(hx - hat_w * 0.02, base_y - hat_h * 0.52,
+                         hx + hat_w * 0.14, base_y - hat_h * 0.92,
+                         hx + hat_w * 0.48, base_y - hat_h * 0.94)
+            path.cubicTo(hx + hat_w * 0.84, base_y - hat_h * 1.02,
+                         hx + hat_w * 1.12, base_y - hat_h * 0.86,
+                         hx + hat_w * 1.18, base_y - hat_h * 0.54)
+            path.cubicTo(hx + hat_w * 1.08, base_y - hat_h * 0.60,
+                         hx + hat_w * 0.96, base_y - hat_h * 0.64,
+                         hx + hat_w * 0.90, base_y - hat_h * 0.68)
+            path.cubicTo(hx + hat_w * 0.84, base_y - hat_h * 0.86,
+                         hx + hat_w * 0.94, base_y - hat_h * 0.36,
+                         hx + hat_w, base_y)
             path.closeSubpath()
-            painter.setPen(QPen(QColor(150, 30, 30, 230), max(1.0, w * 0.012)))
-            painter.setBrush(QColor(214, 48, 48, 245))
+            painter.setPen(QPen(QColor(158, 34, 34, 255), max(1.0, w * 0.012)))
+            painter.setBrush(QColor(232, 62, 62, 255))
             painter.drawPath(path)
-            brim_h = max(4.0, hat_h * 0.24)
+            # 帽身柔和高光
+            highlight = QPainterPath()
+            highlight.moveTo(hx + hat_w * 0.16, base_y - hat_h * 0.40)
+            highlight.cubicTo(hx + hat_w * 0.24, base_y - hat_h * 0.72,
+                              hx + hat_w * 0.44, base_y - hat_h * 0.80,
+                              hx + hat_w * 0.56, base_y - hat_h * 0.80)
+            painter.setPen(QPen(QColor(255, 138, 132, 255), max(1.5, w * 0.018)))
+            painter.setBrush(Qt.NoBrush)
+            painter.drawPath(highlight)
+            # 云朵状蓬松白绒边
+            brim_r = max(2.0, hat_h * 0.28 * 0.62)
+            brim_centers = []
+            for i in range(9):
+                t = i / 8.0
+                bx = hx - hat_w * 0.06 + hat_w * 1.12 * t
+                by = base_y - brim_r * 0.22 - math.sin(t * math.pi) * brim_r * 0.18
+                rr = brim_r * (0.92 + 0.14 * math.sin(t * math.pi))
+                brim_centers.append((bx, by, rr))
+            painter.setPen(QPen(QColor(128, 92, 92, 255), max(0.6, w * 0.005)))
+            painter.setBrush(QColor(255, 253, 248, 255))
+            for bx, by, rr in brim_centers:
+                painter.drawEllipse(QPointF(bx, by), rr + 0.8, rr + 0.8)
             painter.setPen(Qt.NoPen)
-            painter.setBrush(QColor(255, 255, 255, 245))
-            painter.drawRoundedRect(QRectF(hx - hat_w * 0.07, base_y - brim_h * 0.55, hat_w * 1.14, brim_h), brim_h * 0.5, brim_h * 0.5)
-            pom = max(4.0, hat_h * 0.28)
-            painter.drawEllipse(QPointF(hx + hat_w * 0.50, base_y - hat_h), pom, pom)
+            for bx, by, rr in brim_centers:
+                painter.drawEllipse(QPointF(bx, by), rr, rr)
+            # 垂坠大绒球（多圆簇蓬松感）
+            pom_x, pom_y, pom_r = hx + hat_w * 1.15, base_y - hat_h * 0.50, max(3.0, hat_h * 0.26)
+            pom_offsets = ((0, 0, 1.0), (-0.52, -0.18, 0.66), (0.52, -0.20, 0.66),
+                           (-0.34, 0.46, 0.62), (0.36, 0.44, 0.62), (0, -0.56, 0.62))
+            painter.setPen(QPen(QColor(128, 92, 92, 255), max(0.6, w * 0.005)))
+            painter.setBrush(QColor(255, 253, 248, 255))
+            for ox, oy, k in pom_offsets:
+                rr = pom_r * k
+                painter.drawEllipse(QPointF(pom_x + ox * pom_r, pom_y + oy * pom_r), rr + 0.8, rr + 0.8)
+            painter.setPen(Qt.NoPen)
+            for ox, oy, k in pom_offsets:
+                rr = pom_r * k
+                painter.drawEllipse(QPointF(pom_x + ox * pom_r, pom_y + oy * pom_r), rr, rr)
+            painter.setBrush(QColor(255, 255, 255, 255))
+            painter.drawEllipse(QPointF(pom_x - pom_r * 0.22, pom_y - pom_r * 0.36),
+                                pom_r * 0.20, pom_r * 0.18)
         elif self._prank_kind == "note":
             note_w = max(30.0, w * 0.56)
             note_h = max(16.0, h * 0.26)
