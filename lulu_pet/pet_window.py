@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import os
 import random
 import sys
@@ -8,8 +9,20 @@ from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QBuffer, QByteArray, QPoint, QRect, Qt, QTimer
-from PySide6.QtGui import QAction, QActionGroup, QBitmap, QColor, QImage, QMovie, QPainter, QPen, QPixmap
+from PySide6.QtCore import QBuffer, QByteArray, QPoint, QPointF, QRect, QRectF, Qt, QTimer
+from PySide6.QtGui import (
+    QAction,
+    QActionGroup,
+    QBitmap,
+    QColor,
+    QFont,
+    QImage,
+    QMovie,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPixmap,
+)
 from PySide6.QtWidgets import QApplication, QDialog, QMenu, QMessageBox, QWidget
 
 from . import __version__
@@ -31,6 +44,7 @@ from .games.lulu_2048 import Lulu2048Window
 from .games.merge_lulu import MERGE_LULU_WINDOW_SIZE, MergeLuluWindow
 from .games.whack_lulu import WhackLuluWindow
 from .interaction import DragIntentTracker
+from .lan_protocol import LAN_PRANKS, PRANK_DURATION_SECONDS
 from .laser_dot import LaserDotWidget
 from .menu_style import apply_lulu_menu_style
 from .models import (
@@ -82,6 +96,10 @@ EXTRA_CHARACTER_GIFS = {
 FOCUS_MIN_STAGE_MINUTES = 12
 FOCUS_MAX_STAGE_MINUTES = 25
 FOCUS_STICKER_DURATION_MS = 2600
+TREAT_HOP_SECONDS = 1.2
+TREAT_HOP_HEIGHT = 18
+PRANK_DURATION_MS = int(PRANK_DURATION_SECONDS * 1000)
+PRANK_KINDS = tuple(LAN_PRANKS)
 LULU_2048_WINDOW_SIZE = (680, 620)
 CHARACTER_SIZE_PRESETS = (
     ("迷你", 60),
@@ -131,6 +149,15 @@ class PetWindow(QWidget):
         self._poke_flight_pending = False
         self._chase_active = False
         self._chase_started_at = 0.0
+        self._hop_active = False
+        self._hop_started_at = 0.0
+        self._hop_offset = 0
+        self._hop_applied = 0
+        self._prank_kind = ""
+        self._prank_started_at = 0.0
+        self._prank_timer = QTimer(self)
+        self._prank_timer.setSingleShot(True)
+        self._prank_timer.timeout.connect(self._clear_prank)
         self._focus_active = False
         self._focus_started_at = 0.0
         self._focus_started_wall_time: datetime | None = None
@@ -259,6 +286,7 @@ class PetWindow(QWidget):
             return
         if self._resting:
             self._leave_rest_mode()
+        self._cancel_treat_hop()
         self._abort_poke_flight()
         self._abort_chase()
         if not message:
@@ -309,6 +337,7 @@ class PetWindow(QWidget):
             return
         if self._resting:
             self._leave_rest_mode()
+        self._cancel_treat_hop()
         self._abort_poke_flight()
         self._abort_chase()
         self._chase_active = True
@@ -361,10 +390,109 @@ class PetWindow(QWidget):
             self._apply_character_for_mode(self.motion.mode)
         self.update()
 
+    def trigger_treat(
+        self,
+        message: str = "",
+        *,
+        bubble_duration_ms: int = 10000,
+        bubble_closable: bool = True,
+    ) -> None:
+        """被局域网小伙伴投喂零食：冒泡并开心地跳两下，保持当前形象和大小。"""
+        if self._focus_active or self._dragging or self._active_game_window is not None:
+            return
+        if self._resting:
+            self._leave_rest_mode()
+        if not (self._poke_flying_active or self._chase_active):
+            self._cancel_treat_hop()
+            self._hop_active = True
+            self._hop_started_at = time.monotonic()
+            self._hop_offset = 0
+        if message:
+            self._bubble.show_message(
+                message, self, duration_ms=bubble_duration_ms, closable=bubble_closable
+            )
+        self.update()
+
+    def _cancel_treat_hop(self) -> None:
+        if self._hop_applied:
+            self.move(self.x(), self.y() + self._hop_applied)
+        self._hop_active = False
+        self._hop_started_at = 0.0
+        self._hop_offset = 0
+        self._hop_applied = 0
+
+    def _advance_treat_hop(self) -> None:
+        """投喂后的开心两连跳：只改窗口纵向偏移，不换形象、不改大小。"""
+        if not self._hop_active:
+            return
+        elapsed = time.monotonic() - self._hop_started_at
+        if elapsed >= TREAT_HOP_SECONDS:
+            self._hop_active = False
+            self._hop_offset = 0
+            return
+        progress = elapsed / TREAT_HOP_SECONDS
+        # |sin| 在一个周期里出现两次波峰，正好跳两下。
+        self._hop_offset = int(round(abs(math.sin(progress * math.pi * 2)) * TREAT_HOP_HEIGHT))
+
+    def _apply_hop_delta(self) -> None:
+        """窗口本身不移动的分支（暂停/贴纸）里，把跳跃偏移补到窗口位置上。"""
+        delta = self._hop_offset - self._hop_applied
+        if delta:
+            self.move(self.x(), self.y() - delta)
+            self._hop_applied = self._hop_offset
+
+    def trigger_prank(
+        self,
+        kind: str = "sunglasses",
+        message: str = "",
+        *,
+        duration_ms: int = PRANK_DURATION_MS,
+        bubble_duration_ms: int = 10000,
+        bubble_closable: bool = True,
+    ) -> None:
+        """被局域网小伙伴恶作剧：临时戴上墨镜/圣诞帽或贴纸条，到时间自动消失。"""
+        if self._focus_active or self._active_game_window is not None:
+            return
+        if kind not in PRANK_KINDS:
+            kind = PRANK_KINDS[0]
+        self._prank_kind = kind
+        self._prank_started_at = time.monotonic()
+        self._prank_timer.start(max(1, int(duration_ms)))
+        # 覆盖层可能超出形象轮廓（例如帽檐），显示期间不用形象透明蒙版裁剪。
+        self.clearMask()
+        if message:
+            self._bubble.show_message(
+                message, self, duration_ms=bubble_duration_ms, closable=bubble_closable
+            )
+        self.update()
+
+    def _clear_prank(self) -> None:
+        if not self._prank_kind:
+            self._prank_timer.stop()
+            return
+        self._prank_kind = ""
+        self._prank_started_at = 0.0
+        self._prank_timer.stop()
+        if self._sticker_active and not self._sticker_pixmap.isNull():
+            self._apply_alpha_mask(self._sticker_pixmap)
+        elif not self._pixmap.isNull():
+            self._apply_alpha_mask(self._pixmap)
+        self.update()
+
+    def _expire_prank_if_needed(self) -> None:
+        if (
+            self._prank_kind
+            and self._prank_started_at
+            and time.monotonic() - self._prank_started_at >= PRANK_DURATION_SECONDS
+        ):
+            self._clear_prank()
+
     def trigger_focus_mode(self) -> None:
         if self._focus_active:
             return
         self._focus_active = True
+        self._cancel_treat_hop()
+        self._clear_prank()
         self._abort_poke_flight()
         self._abort_chase()
         self._focus_started_at = time.monotonic()
@@ -706,6 +834,8 @@ class PetWindow(QWidget):
             return
         self._pre_game_visible = self.isVisible()
         self._pre_game_motion_paused = self._motion_paused
+        self._cancel_treat_hop()
+        self._clear_prank()
         self._abort_poke_flight()
         self._abort_chase()
         self._bubble.hide()
@@ -766,6 +896,7 @@ class PetWindow(QWidget):
             global_pos = event.globalPosition().toPoint()
             if self._drag_intent.move(global_pos.x(), global_pos.y()):
                 self._leave_rest_mode()
+                self._cancel_treat_hop()
                 self._abort_poke_flight()
                 self._abort_chase()
                 self._dragging = True
@@ -816,9 +947,83 @@ class PetWindow(QWidget):
             self._paint_character(painter, self._motion_frame)
         else:
             self._paint_placeholder(painter)
+        if self._prank_kind:
+            self._paint_prank_overlay(painter)
+
+    def _paint_prank_overlay(self, painter: QPainter) -> None:
+        """恶作剧覆盖层：按当前形象绘制区域定位墨镜/圣诞帽/纸条。"""
+        if self._sticker_active and not self._sticker_pixmap.isNull():
+            source_size = self._sticker_pixmap.size()
+        elif not self._pixmap.isNull():
+            source_size = self._pixmap.size()
+        else:
+            return
+        target = self._fit_rect(source_size)
+        w = float(target.width())
+        h = float(target.height())
+        left = float(target.x())
+        top = float(target.y())
+        cx = left + w / 2.0
+        painter.save()
+        if self._prank_kind == "sunglasses":
+            lens_w = max(10.0, w * 0.24)
+            lens_h = max(6.0, h * 0.12)
+            eye_y = top + h * 0.40
+            painter.setPen(QPen(QColor(18, 18, 18, 245), max(1.0, w * 0.012)))
+            painter.setBrush(QColor(18, 18, 18, 235))
+            for sign in (-1, 1):
+                lens = QRectF(cx + sign * w * 0.145 - lens_w / 2.0, eye_y - lens_h / 2.0, lens_w, lens_h)
+                painter.drawRoundedRect(lens, lens_h * 0.36, lens_h * 0.36)
+            painter.setPen(QPen(QColor(18, 18, 18, 240), max(2.0, w * 0.024)))
+            painter.drawLine(QPointF(cx - w * 0.03, eye_y), QPointF(cx + w * 0.03, eye_y))
+            # 镜片高光
+            painter.setPen(QPen(QColor(255, 255, 255, 120), max(1.0, w * 0.012)))
+            for sign in (-1, 1):
+                hx = cx + sign * w * 0.145 - lens_w * 0.22
+                painter.drawLine(QPointF(hx, eye_y - lens_h * 0.18), QPointF(hx + lens_w * 0.22, eye_y - lens_h * 0.28))
+        elif self._prank_kind == "santa_hat":
+            hat_w = max(18.0, w * 0.42)
+            hat_h = max(14.0, h * 0.24)
+            hx = cx - hat_w * 0.50
+            base_y = top + h * 0.28
+            path = QPainterPath()
+            path.moveTo(hx, base_y)
+            path.lineTo(hx + hat_w * 0.50, base_y - hat_h)
+            path.lineTo(hx + hat_w, base_y)
+            path.closeSubpath()
+            painter.setPen(QPen(QColor(150, 30, 30, 230), max(1.0, w * 0.012)))
+            painter.setBrush(QColor(214, 48, 48, 245))
+            painter.drawPath(path)
+            brim_h = max(4.0, hat_h * 0.24)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(255, 255, 255, 245))
+            painter.drawRoundedRect(QRectF(hx - hat_w * 0.07, base_y - brim_h * 0.55, hat_w * 1.14, brim_h), brim_h * 0.5, brim_h * 0.5)
+            pom = max(4.0, hat_h * 0.28)
+            painter.drawEllipse(QPointF(hx + hat_w * 0.50, base_y - hat_h), pom, pom)
+        elif self._prank_kind == "note":
+            note_w = max(30.0, w * 0.56)
+            note_h = max(16.0, h * 0.26)
+            nx = cx - note_w / 2.0
+            ny = top + h * 0.48
+            painter.translate(cx, ny + note_h / 2.0)
+            painter.rotate(-6)
+            painter.translate(-cx, -(ny + note_h / 2.0))
+            painter.setPen(QPen(QColor(160, 120, 40, 235), max(1.0, w * 0.012)))
+            painter.setBrush(QColor(255, 232, 130, 248))
+            painter.drawRect(QRectF(nx, ny, note_w, note_h))
+            font = QFont(self.font())
+            font.setFamilies(["Microsoft YaHei", "Microsoft YaHei UI", "SimHei"])
+            font.setBold(True)
+            font.setPixelSize(max(8, int(note_h * 0.62)))
+            painter.setFont(font)
+            painter.setPen(QColor(70, 45, 20))
+            painter.drawText(QRectF(nx, ny, note_w, note_h), Qt.AlignCenter, "我是猪")
+        painter.restore()
 
     def closeEvent(self, event):  # noqa: N802 - Qt override
         self.save_state()
+        self._cancel_treat_hop()
+        self._clear_prank()
         self._abort_poke_flight()
         self._abort_chase()
         self._bubble.hide()
@@ -833,6 +1038,8 @@ class PetWindow(QWidget):
         self._remove_native_frame_artifacts()
 
     def hideEvent(self, event):  # noqa: N802 - Qt override
+        self._cancel_treat_hop()
+        self._clear_prank()
         self._abort_chase()
         self._bubble.hide()
         super().hideEvent(event)
@@ -852,6 +1059,8 @@ class PetWindow(QWidget):
         remove_windows_frame_artifacts(int(self.winId()))
 
     def _on_tick(self) -> None:
+        self._advance_treat_hop()
+        self._expire_prank_if_needed()
         if self._focus_active:
             self._update_focus_stage()
             self._focus_timer.set_elapsed(self._focus_elapsed_seconds())
@@ -866,16 +1075,19 @@ class PetWindow(QWidget):
         if self._sticker_active:
             if self._sticker_movie:
                 self._sticker_movie.jumpToNextFrame()
+            self._apply_hop_delta()
             self.update()
             return
         if self._resting:
             self.update()
             return
         if self._motion_paused:
+            self._apply_hop_delta()
             self.update()
             return
         self._motion_frame = self.motion.tick()
-        self.move(self._motion_frame.x, self._motion_frame.y)
+        self.move(self._motion_frame.x, self._motion_frame.y - self._hop_offset)
+        self._hop_applied = self._hop_offset
         self._apply_character_for_mode(self._motion_frame.mode)
         self.update()
 
@@ -1110,6 +1322,8 @@ class PetWindow(QWidget):
         ]
 
     def _enter_rest_mode(self) -> None:
+        self._cancel_treat_hop()
+        self._clear_prank()
         self._abort_chase()
         self._resting = True
         self._poke_flying_active = False
@@ -1157,6 +1371,10 @@ class PetWindow(QWidget):
         self.update()
 
     def _apply_alpha_mask(self, pixmap: QPixmap) -> None:
+        if self._prank_kind:
+            # 恶作剧覆盖层（帽檐等）可能超出形象轮廓，显示期间不裁剪。
+            self.clearMask()
+            return
         if pixmap.isNull():
             self.clearMask()
             return

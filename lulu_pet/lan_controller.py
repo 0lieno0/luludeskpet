@@ -9,9 +9,18 @@ from PySide6.QtCore import QObject, QTimer
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QMenu
 
-from .lan_dialogs import LanConsentDialog, LanMessageDialog, LanNameDialog
+from . import __version__
+from .lan_dialogs import LanConsentDialog, LanMessageDialog, LanMoodDialog, LanNameDialog
 from .lan_guest import LanGuestWindow
-from .lan_protocol import MAX_CHARACTER_TRANSFER_BYTES, clean_name
+from .lan_protocol import (
+    LAN_PRANKS,
+    LAN_TREATS,
+    MAX_CHARACTER_TRANSFER_BYTES,
+    PRANK_DURATION_SECONDS,
+    clean_mood,
+    clean_name,
+    version_key,
+)
 from .lan_service import IncomingRequest, LanOutcome, LanPeer, LanService
 from .lan_store import LanIdentity, LanStore
 from .menu_style import apply_lulu_menu_style
@@ -26,10 +35,16 @@ PEER_STATUS_TEXT = {
 LAN_BUBBLE_DURATION_MS = 10000
 POKE_BUBBLE_DURATION_MS = 7000
 CAT_TOY_BUBBLE_DURATION_MS = 8000
-AUTO_ACCEPT_ACTIONS = frozenset({"poke", "message", "cat_toy"})
+TREAT_BUBBLE_DURATION_MS = 10000
+PRANK_DURATION_MS = int(PRANK_DURATION_SECONDS * 1000)
+REMIND_BUBBLE_DURATION_MS = 10000
+AUTO_ACCEPT_ACTIONS = frozenset({"poke", "message", "cat_toy", "treat", "prank", "remind_update"})
 OUTCOME_TEXT = {
     "poke": "已戳了戳「{name}」",
     "cat_toy": "已用逗噜棒逗了逗「{name}」",
+    "treat": "已投喂「{name}」{detail}",
+    "prank": "已对「{name}」恶作剧：{detail}",
+    "remind_update": "已提醒「{name}」更新版本",
     "message": "消息已发给「{name}」",
     "visit": "「{name}」欢迎你的噜噜去串门，已经出发啦～",
 }
@@ -210,16 +225,58 @@ class LanController(QObject):
                 bubble_duration_ms=CAT_TOY_BUBBLE_DURATION_MS,
                 bubble_closable=True,
             )
+        elif request.action == "treat":
+            snack = LAN_TREATS.get(request.text, "小零食")
+            self.pet_window.trigger_treat(
+                f"「{name}」投喂了你一份{snack}～",
+                bubble_duration_ms=TREAT_BUBBLE_DURATION_MS,
+                bubble_closable=True,
+            )
+        elif request.action == "prank":
+            label = LAN_PRANKS.get(request.text, "恶作剧")
+            self.pet_window.trigger_prank(
+                request.text,
+                f"「{name}」对你恶作剧：{label}（{int(PRANK_DURATION_SECONDS)} 秒后消失）",
+                duration_ms=PRANK_DURATION_MS,
+                bubble_duration_ms=LAN_BUBBLE_DURATION_MS,
+                bubble_closable=True,
+            )
+        elif request.action == "remind_update":
+            self._show_update_reminder(name, request.text)
         elif request.action == "message":
             self._notify(f"「{name}」对你说：{request.text}")
         elif request.action == "visit":
             self._notify(f"「{name}」的噜噜来串门啦～")
             self._spawn_guest(request.peer, request.character_data)
 
+    def _show_update_reminder(self, name: str, peer_version: str) -> None:
+        """收到小伙伴的更新提醒：按双方版本号给出更具体的提示。"""
+        local = __version__
+        peer_key = version_key(peer_version)
+        local_key = version_key(local)
+        if not peer_key:
+            text = f"「{name}」提醒你更新版本，右键「检查更新」即可～"
+        elif peer_key > local_key:
+            text = (
+                f"「{name}」提醒你更新版本：对方 v{peer_version}，你 v{local}，"
+                "右键「检查更新」即可～"
+            )
+        else:
+            text = f"「{name}」提醒你更新版本，你的 v{local} 已不低于对方的 v{peer_version}～"
+        self._notify(text)
+
     def _handle_outcome(self, outcome: LanOutcome) -> None:
         name = outcome.peer_name
+        detail = outcome.detail or ""
         if outcome.accepted:
-            text = OUTCOME_TEXT.get(outcome.action, "已送达").format(name=name)
+            if outcome.action == "treat":
+                detail = LAN_TREATS.get(detail, "小零食")
+            elif outcome.action == "prank":
+                detail = LAN_PRANKS.get(detail, "恶作剧")
+            text = OUTCOME_TEXT.get(outcome.action, "已送达").format(name=name, detail=detail)
+        elif outcome.reason in ("bad_response", "invalid"):
+            # 对端旧版不认识这个动作，会直接断开连接。
+            text = f"「{name}」的版本较旧，还不支持这个互动，提醒 TA 更新一下吧"
         elif outcome.reason == "busy":
             text = f"「{name}」正在专注，晚一点再找 TA 吧"
         elif outcome.reason == "rejected":
@@ -227,7 +284,10 @@ class LanController(QObject):
         elif outcome.reason == "timeout":
             text = f"「{name}」没有回应"
         elif outcome.reason == "rate_limited":
-            text = f"戳得太快啦，「{name}」需要缓一缓"
+            if outcome.action == "poke":
+                text = f"戳得太快啦，「{name}」需要缓一缓"
+            else:
+                text = f"操作太快啦，「{name}」需要缓一缓"
         elif outcome.reason == "shutdown":
             text = "局域网服务已停止"
         else:
@@ -283,6 +343,15 @@ class LanController(QObject):
     def cat_toy(self, peer: LanPeer) -> None:
         self._send_async(peer, "cat_toy", "")
 
+    def treat(self, peer: LanPeer, snack: str = "milk_tea") -> None:
+        self._send_async(peer, "treat", snack)
+
+    def prank(self, peer: LanPeer, kind: str = "sunglasses") -> None:
+        self._send_async(peer, "prank", kind)
+
+    def remind_update(self, peer: LanPeer) -> None:
+        self._send_async(peer, "remind_update", __version__)
+
     def invite_visit(self, peer: LanPeer) -> None:
         # 出发前同步一次当前形象；自定义形象把图片字节一起带给对方。
         self._sync_service_character(force=True)
@@ -293,10 +362,18 @@ class LanController(QObject):
         if text:
             self._send_async(peer, "message", text)
 
-    def _send_async(self, peer: LanPeer, action: str, text: str, character_data: bytes | None = None) -> None:
+    def _send_async(
+        self,
+        peer: LanPeer,
+        action: str,
+        text: str,
+        character_data: bytes | None = None,
+        detail: str | None = None,
+    ) -> None:
         if self.service is None:
             return
         service = self.service
+        outcome_detail = text if detail is None else detail
 
         def worker() -> None:
             try:
@@ -310,6 +387,7 @@ class LanController(QObject):
                 peer_name=peer.name,
                 accepted=bool(accepted),
                 reason=str(reason or ""),
+                detail=outcome_detail,
             )
             service.events.put(("outcome", outcome))
 
@@ -320,7 +398,11 @@ class LanController(QObject):
         name = clean_name(name, "") if name else ""
         if not name or name == self.identity.display_name:
             return
-        self.identity = LanIdentity(peer_id=self.identity.peer_id, display_name=name)
+        self.identity = LanIdentity(
+            peer_id=self.identity.peer_id,
+            display_name=name,
+            mood=self.identity.mood,
+        )
         try:
             self.store.save(self.identity)
         except OSError:
@@ -328,6 +410,35 @@ class LanController(QObject):
         if self.service is not None:
             self.service.set_identity(self.identity)
         self._notify(f"小伙伴以后会看到你叫「{name}」")
+
+    def edit_mood(self) -> None:
+        mood = LanMoodDialog.get_mood(self.identity.mood, self.pet_window)
+        if mood is None:
+            return
+        mood = clean_mood(mood)
+        if mood == self.identity.mood:
+            return
+        self.identity = LanIdentity(
+            peer_id=self.identity.peer_id,
+            display_name=self.identity.display_name,
+            mood=mood,
+        )
+        try:
+            self.store.save(self.identity)
+        except OSError:
+            pass
+        if self.service is not None:
+            self.service.set_identity(self.identity)
+            announce = getattr(self.service, "announce", None)
+            if callable(announce):
+                try:
+                    announce()
+                except Exception:  # noqa: BLE001
+                    pass
+        if mood:
+            self._notify(f"小伙伴以后会看到你的心情：{mood}")
+        else:
+            self._notify("已清除心情签名")
 
     # ------------------------------------------------------------------ menu
     def add_menu(self, menu: QMenu) -> QMenu:
@@ -346,23 +457,46 @@ class LanController(QObject):
             else:
                 for peer in peers:
                     status_text = PEER_STATUS_TEXT.get(peer.status, "在线")
-                    peer_menu = apply_lulu_menu_style(QMenu(f"{peer.name}（{status_text}）", lan_menu))
+                    mood_suffix = f" · {peer.mood}" if peer.mood else ""
+                    peer_menu = apply_lulu_menu_style(
+                        QMenu(f"{peer.name}（{status_text}{mood_suffix}）", lan_menu)
+                    )
                     poke = QAction("戳一戳", peer_menu)
                     poke.triggered.connect(lambda checked=False, p=peer: self.poke(p))
                     peer_menu.addAction(poke)
                     cat_toy = QAction("逗噜棒", peer_menu)
                     cat_toy.triggered.connect(lambda checked=False, p=peer: self.cat_toy(p))
                     peer_menu.addAction(cat_toy)
+                    treat_menu = apply_lulu_menu_style(QMenu("投喂", peer_menu))
+                    for snack, snack_label in LAN_TREATS.items():
+                        snack_action = QAction(snack_label, treat_menu)
+                        snack_action.triggered.connect(
+                            lambda checked=False, p=peer, s=snack: self.treat(p, s)
+                        )
+                        treat_menu.addAction(snack_action)
+                    peer_menu.addMenu(treat_menu)
+                    prank_menu = apply_lulu_menu_style(QMenu("恶作剧", peer_menu))
+                    for kind, prank_label in LAN_PRANKS.items():
+                        prank_action = QAction(prank_label, prank_menu)
+                        prank_action.triggered.connect(
+                            lambda checked=False, p=peer, k=kind: self.prank(p, k)
+                        )
+                        prank_menu.addAction(prank_action)
+                    peer_menu.addMenu(prank_menu)
                     message = QAction("发消息…", peer_menu)
                     message.triggered.connect(lambda checked=False, p=peer: self.send_message(p))
                     peer_menu.addAction(message)
                     visit = QAction("过去串门", peer_menu)
                     visit.triggered.connect(lambda checked=False, p=peer: self.invite_visit(p))
                     peer_menu.addAction(visit)
+                    remind = QAction("提醒更新", peer_menu)
+                    remind.triggered.connect(lambda checked=False, p=peer: self.remind_update(p))
+                    peer_menu.addAction(remind)
                     lan_menu.addMenu(peer_menu)
             lan_menu.addSeparator()
             lan_menu.addAction("刷新小伙伴", self.refresh)
         lan_menu.addAction(f"我的昵称：{self.identity.display_name}…", self.edit_display_name)
+        lan_menu.addAction(f"我的心情：{self.identity.mood or '未设置'}…", self.edit_mood)
         menu.addMenu(lan_menu)
         return lan_menu
 
