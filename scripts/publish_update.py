@@ -102,6 +102,21 @@ def _api_request(
         raise RuntimeError(f"无法连接 GitHub：{exc}") from exc
 
 
+def _current_commitish() -> str:
+    """获取当前仓库 HEAD，供 GitHub 在 tag 不存在时基于正确提交创建 Release。"""
+    try:
+        completed = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return completed.stdout.strip() if completed.returncode == 0 else ""
+
+
 def _ensure_release(repo: str, version: str, token: str, notes: str) -> dict[str, Any]:
     tag = f"v{version}"
     status, release = _api_request(
@@ -121,20 +136,23 @@ def _ensure_release(repo: str, version: str, token: str, notes: str) -> dict[str
             content_type="application/json",
         )
         return updated if isinstance(updated, dict) else release
-    payload = json.dumps(
-        {
-            "tag_name": tag,
-            "name": f"水豚噜噜 v{version}",
-            "body": notes,
-            "draft": False,
-            "prerelease": False,
-        }
-    ).encode("utf-8")
+    create_payload: dict[str, Any] = {
+        "tag_name": tag,
+        "name": f"水豚噜噜 v{version}",
+        "body": notes,
+        "draft": False,
+        "prerelease": False,
+    }
+    # 不传 target_commitish 时 GitHub 会在默认分支的旧提交上建 tag，
+    # 导致 Release 的 created_at 过早、/releases/latest 仍指向上一个版本。
+    commitish = _current_commitish()
+    if commitish:
+        create_payload["target_commitish"] = commitish
     _, created = _api_request(
         "POST",
         f"{GITHUB_API}/repos/{repo}/releases",
         token,
-        data=payload,
+        data=json.dumps(create_payload).encode("utf-8"),
         content_type="application/json",
     )
     return created
