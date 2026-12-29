@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import queue
+import re
 import threading
 from pathlib import Path
 
@@ -38,6 +39,11 @@ CAT_TOY_BUBBLE_DURATION_MS = 8000
 TREAT_BUBBLE_DURATION_MS = 10000
 PRANK_DURATION_MS = int(PRANK_DURATION_SECONDS * 1000)
 REMIND_BUBBLE_DURATION_MS = 10000
+# 提醒更新走所有版本都支持的 message 动作，旧版客户端也能直接收到并显示；
+# 新版识别这个前缀后给出带版本号对比的更具体提示。
+REMIND_UPDATE_PREFIX = "【更新提醒】"
+REMIND_UPDATE_TEXT = f"{REMIND_UPDATE_PREFIX}我这边是 v{__version__}，右键「检查更新」升级一下吧～"
+REMIND_VERSION_PATTERN = re.compile(r"v(\d+(?:\.\d+)+)")
 AUTO_ACCEPT_ACTIONS = frozenset({"poke", "message", "cat_toy", "treat", "prank", "remind_update"})
 OUTCOME_TEXT = {
     "poke": "已戳了戳「{name}」",
@@ -244,7 +250,11 @@ class LanController(QObject):
         elif request.action == "remind_update":
             self._show_update_reminder(name, request.text)
         elif request.action == "message":
-            self._notify(f"「{name}」对你说：{request.text}")
+            if request.text.startswith(REMIND_UPDATE_PREFIX):
+                match = REMIND_VERSION_PATTERN.search(request.text)
+                self._show_update_reminder(name, match.group(1) if match else "")
+            else:
+                self._notify(f"「{name}」对你说：{request.text}")
         elif request.action == "visit":
             self._notify(f"「{name}」的噜噜来串门啦～")
             self._spawn_guest(request.peer, request.character_data)
@@ -273,7 +283,12 @@ class LanController(QObject):
                 detail = LAN_TREATS.get(detail, "小零食")
             elif outcome.action == "prank":
                 detail = LAN_PRANKS.get(detail, "恶作剧")
-            text = OUTCOME_TEXT.get(outcome.action, "已送达").format(name=name, detail=detail)
+            outcome_action = (
+                "remind_update"
+                if outcome.action == "message" and detail == "remind_update"
+                else outcome.action
+            )
+            text = OUTCOME_TEXT.get(outcome_action, "已送达").format(name=name, detail=detail)
         elif outcome.reason in ("bad_response", "invalid"):
             # 对端旧版不认识这个动作，会直接断开连接。
             text = f"「{name}」的版本较旧，还不支持这个互动，提醒 TA 更新一下吧"
@@ -350,7 +365,8 @@ class LanController(QObject):
         self._send_async(peer, "prank", kind)
 
     def remind_update(self, peer: LanPeer) -> None:
-        self._send_async(peer, "remind_update", __version__)
+        # 用旧版也原生支持的 message 动作发送，确保对方无需更新即可收到提醒。
+        self._send_async(peer, "message", REMIND_UPDATE_TEXT, detail="remind_update")
 
     def invite_visit(self, peer: LanPeer) -> None:
         # 出发前同步一次当前形象；自定义形象把图片字节一起带给对方。
