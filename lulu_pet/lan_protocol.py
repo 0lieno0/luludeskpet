@@ -26,7 +26,7 @@ PROMPT_RATE_WINDOW_SECONDS = 30.0
 CONSENT_TIMEOUT_SECONDS = 35.0
 REQUEST_TIMEOUT_SECONDS = 40.0
 
-LAN_ACTIONS = ("poke", "message", "visit")
+LAN_ACTIONS = ("poke", "message", "visit", "cat_toy")
 LAN_STATUSES = ("online", "focus", "rest")
 DEFAULT_DISPLAY_NAME = "噜噜小伙伴"
 DEFAULT_CHARACTER_FILE = "qq_lulu_12.gif"

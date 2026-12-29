@@ -31,6 +31,7 @@ from .games.lulu_2048 import Lulu2048Window
 from .games.merge_lulu import MERGE_LULU_WINDOW_SIZE, MergeLuluWindow
 from .games.whack_lulu import WhackLuluWindow
 from .interaction import DragIntentTracker
+from .laser_dot import LaserDotWidget
 from .menu_style import apply_lulu_menu_style
 from .models import (
     PetSettings,
@@ -39,7 +40,7 @@ from .models import (
     is_supported_character_file,
     scaled_window_size,
 )
-from .motion import POKE_FLY_SECONDS, DesktopBounds, MotionEngine, MotionFrame, MotionMode
+from .motion import CAT_TOY_SECONDS, POKE_FLY_SECONDS, DesktopBounds, MotionEngine, MotionFrame, MotionMode
 from .native_window import remove_windows_frame_artifacts
 from .paths import (
     project_root,
@@ -111,6 +112,7 @@ class PetWindow(QWidget):
         self._bubble = BubbleWidget()
         self._bubble.dismissed.connect(self._on_bubble_dismissed)
         self._sticker = StickerPopup()
+        self._laser_dot = LaserDotWidget()
         self._always_on_top = settings.always_on_top
         self._has_been_shown = False
         self._motion_frame: MotionFrame | None = None
@@ -127,6 +129,8 @@ class PetWindow(QWidget):
         self._poke_flying_active = False
         self._poke_flying_started_at = 0.0
         self._poke_flight_pending = False
+        self._chase_active = False
+        self._chase_started_at = 0.0
         self._focus_active = False
         self._focus_started_at = 0.0
         self._focus_started_wall_time: datetime | None = None
@@ -234,7 +238,7 @@ class PetWindow(QWidget):
         self._bubble.show_message("噜噜提醒你休息一下。", self)
 
     def trigger_sticker(self) -> None:
-        if self._focus_active:
+        if self._focus_active or self._chase_active:
             return
         source = self._next_sticker_asset() if self._sticker_assets else self.controller.assets.random_file_path()
         self._load_sticker(source or self._character_assets["body"])
@@ -256,6 +260,7 @@ class PetWindow(QWidget):
         if self._resting:
             self._leave_rest_mode()
         self._abort_poke_flight()
+        self._abort_chase()
         if not message:
             self._begin_poke_flight()
             return
@@ -292,11 +297,76 @@ class PetWindow(QWidget):
         self._apply_character_for_mode(self._motion_frame.mode)
         self.update()
 
+    def trigger_cat_toy(
+        self,
+        message: str = "",
+        *,
+        bubble_duration_ms: int = 8000,
+        bubble_closable: bool = True,
+    ) -> None:
+        """被局域网小伙伴用逗噜棒逗：保持当前形象和大小，追着红点跑约 8 秒。"""
+        if self._focus_active or self._dragging or self._active_game_window is not None:
+            return
+        if self._resting:
+            self._leave_rest_mode()
+        self._abort_poke_flight()
+        self._abort_chase()
+        self._chase_active = True
+        self._chase_started_at = time.monotonic()
+        self.motion.start_chasing()
+        self._motion_frame = self.motion.tick()
+        self.move(self._motion_frame.x, self._motion_frame.y)
+        self._laser_dot.show_at(self.motion.laser_x, self.motion.laser_y)
+        self._apply_character_for_mode(self._motion_frame.mode)
+        if message:
+            self._bubble.show_message(
+                message, self, duration_ms=bubble_duration_ms, closable=bubble_closable
+            )
+        self.update()
+
+    def _abort_chase(self) -> None:
+        """打断进行中的逗噜棒追逐（拖拽、专注、休息、小游戏、隐藏等）。"""
+        self._chase_active = False
+        self._laser_dot.hide()
+        if self.motion.mode == MotionMode.CHASING:
+            self.motion.end_chasing()
+
+    def _advance_chase(self) -> None:
+        """逗噜棒追逐期间持续推进红点与桌宠，保持当前形象和窗口大小直到结束。"""
+        if self._sticker_movie:
+            self._sticker_movie.jumpToNextFrame()
+        if (
+            self.motion.mode == MotionMode.CHASING
+            and self._chase_started_at
+            and time.monotonic() - self._chase_started_at >= CAT_TOY_SECONDS
+        ):
+            # 以真实时间兜底：定时器被系统拖慢时也能在约 8 秒后准时停下。
+            self.motion.end_chasing()
+        if self.motion.mode == MotionMode.CHASING:
+            self._motion_frame = self.motion.tick()
+            self.move(self._motion_frame.x, self._motion_frame.y)
+            self._laser_dot.move_to(self.motion.laser_x, self.motion.laser_y)
+            self._apply_character_for_mode(self._motion_frame.mode)
+        else:
+            self._chase_active = False
+            self._laser_dot.hide()
+            self._motion_frame = MotionFrame(
+                self.motion.mode,
+                int(self.motion.x),
+                int(self.motion.y),
+                self.motion.frame_index,
+                self.motion.facing,
+            )
+            self.move(self._motion_frame.x, self._motion_frame.y)
+            self._apply_character_for_mode(self.motion.mode)
+        self.update()
+
     def trigger_focus_mode(self) -> None:
         if self._focus_active:
             return
         self._focus_active = True
         self._abort_poke_flight()
+        self._abort_chase()
         self._focus_started_at = time.monotonic()
         self._focus_started_wall_time = datetime.now()
         self._focus_stage_seconds = random.randint(FOCUS_MIN_STAGE_MINUTES, FOCUS_MAX_STAGE_MINUTES) * 60
@@ -582,6 +652,9 @@ class PetWindow(QWidget):
         """自动轮播：在喜欢的形象间按顺序循环切换；专注/休息/拖拽/小游戏时不打扰。"""
         if self._focus_active or self._resting or self._dragging or self._active_game_window is not None:
             return
+        if self._chase_active or self._poke_flying_active:
+            # 追逐/戳飞期间保持当前形象，不自动轮播切换。
+            return
         paths = self._favorite_character_paths()
         if not paths:
             return
@@ -634,6 +707,7 @@ class PetWindow(QWidget):
         self._pre_game_visible = self.isVisible()
         self._pre_game_motion_paused = self._motion_paused
         self._abort_poke_flight()
+        self._abort_chase()
         self._bubble.hide()
         self._sticker.hide()
         self._clear_sticker()
@@ -693,6 +767,7 @@ class PetWindow(QWidget):
             if self._drag_intent.move(global_pos.x(), global_pos.y()):
                 self._leave_rest_mode()
                 self._abort_poke_flight()
+                self._abort_chase()
                 self._dragging = True
                 self.controller.start_drag()
                 self.motion.start_drag()
@@ -745,6 +820,7 @@ class PetWindow(QWidget):
     def closeEvent(self, event):  # noqa: N802 - Qt override
         self.save_state()
         self._abort_poke_flight()
+        self._abort_chase()
         self._bubble.hide()
         self._sticker.hide()
         self._clear_sticker()
@@ -757,6 +833,7 @@ class PetWindow(QWidget):
         self._remove_native_frame_artifacts()
 
     def hideEvent(self, event):  # noqa: N802 - Qt override
+        self._abort_chase()
         self._bubble.hide()
         super().hideEvent(event)
 
@@ -782,6 +859,9 @@ class PetWindow(QWidget):
             return
         if self._poke_flying_active:
             self._advance_poke_flight()
+            return
+        if self._chase_active:
+            self._advance_chase()
             return
         if self._sticker_active:
             if self._sticker_movie:
@@ -827,8 +907,8 @@ class PetWindow(QWidget):
         self.update()
 
     def _say_random_line(self, force: bool = False) -> None:
-        if self._poke_flight_pending:
-            # 等待戳一戳气泡消失期间不要用随机台词覆盖它
+        if self._poke_flight_pending or self._chase_active:
+            # 等待戳一戳气泡或逗噜棒追逐期间不要用随机台词覆盖它
             return
         if self._has_been_shown and not self.isVisible():
             self._bubble.hide()
@@ -892,6 +972,9 @@ class PetWindow(QWidget):
             return "body"
         if self._poke_flying_active:
             # 被戳飞的整个过程（含落地前的下落）都保持当前形象，不切举高形象。
+            return "body"
+        if self._chase_active:
+            # 追逗噜棒时保持当前形象和大小，不切举高或表情形象。
             return "body"
         if mode in (MotionMode.DRAGGED, MotionMode.FALLING):
             return "lifted"
@@ -1027,6 +1110,7 @@ class PetWindow(QWidget):
         ]
 
     def _enter_rest_mode(self) -> None:
+        self._abort_chase()
         self._resting = True
         self._poke_flying_active = False
         self._poke_flight_pending = False
@@ -1128,6 +1212,7 @@ class PetWindow(QWidget):
             self.hide()
         self._active_game_window = None
         self._abort_poke_flight()
+        self._abort_chase()
 
     def _desktop_bounds(self) -> DesktopBounds:
         screen = self.screen().availableGeometry() if self.screen() else None
