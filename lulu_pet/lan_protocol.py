@@ -21,13 +21,19 @@ MAX_LINE_BYTES = 4096
 MAX_NAME_LENGTH = 16
 MAX_MOOD_LENGTH = 12
 MAX_MESSAGE_LENGTH = 60
+MAX_DRAW_GUESS_LENGTH = 1800
+MAX_DRAW_WORD_LENGTH = 12
+MAX_DRAW_STROKES = 60
+MAX_DRAW_POINTS_PER_STROKE = 36
+DRAW_CANVAS_SIZE = 256
+DRAW_GUESS_COLORS = 7
 MAX_CHARACTER_TRANSFER_BYTES = 25 * 1024 * 1024
 PROMPT_RATE_LIMIT = 4
 PROMPT_RATE_WINDOW_SECONDS = 30.0
 CONSENT_TIMEOUT_SECONDS = 35.0
 REQUEST_TIMEOUT_SECONDS = 40.0
 
-LAN_ACTIONS = ("poke", "message", "visit", "cat_toy", "treat", "prank", "remind_update")
+LAN_ACTIONS = ("poke", "message", "visit", "cat_toy", "treat", "prank", "draw_guess", "remind_update")
 LAN_STATUSES = ("online", "focus", "rest")
 LAN_TREATS = {
     "milk_tea": "奶茶",
@@ -156,6 +162,99 @@ def clean_version(value: Any) -> str:
     return text if _VERSION_PATTERN.fullmatch(text) else ""
 
 
+def clean_draw_word(value: Any) -> str:
+    """你画我猜的词条：短文本且不含协议分隔符。"""
+    if not isinstance(value, str):
+        return ""
+    text = " ".join(_CONTROL_CHARS.sub(" ", value).split())
+    for ch in "|/;,":
+        text = text.replace(ch, "")
+    return text[:MAX_DRAW_WORD_LENGTH].strip()
+
+
+def clean_draw_guess_text(value: Any) -> str:
+    """你画我猜载荷：按 UTF-8 字节安全截断，确保整行不超过 MAX_LINE_BYTES。"""
+    if not isinstance(value, str):
+        return ""
+    text = _CONTROL_CHARS.sub(" ", value)
+    return text.encode("utf-8")[:MAX_DRAW_GUESS_LENGTH].decode("utf-8", "ignore").strip()
+
+
+def encode_draw_payload(answer: str, options: list[str], strokes: list[dict]) -> str:
+    """把谜底、3 个选项与矢量笔迹编码为紧凑文本；过长时丢弃后续笔画。"""
+    word = clean_draw_word(answer)
+    opts: list[str] = []
+    for option in options[:3]:
+        cleaned = clean_draw_word(option)
+        if cleaned and cleaned not in opts:
+            opts.append(cleaned)
+    if not word or word not in opts or len(opts) != 3:
+        return ""
+    out = f"{word}|{'/'.join(opts)}|"
+    for stroke in strokes[:MAX_DRAW_STROKES]:
+        color = stroke.get("color", 0)
+        if not isinstance(color, int) or isinstance(color, bool) or not 0 <= color < DRAW_GUESS_COLORS:
+            continue
+        coords: list[str] = []
+        for point in stroke.get("points", [])[:MAX_DRAW_POINTS_PER_STROKE]:
+            if not (isinstance(point, (tuple, list)) and len(point) == 2):
+                continue
+            try:
+                x, y = int(point[0]), int(point[1])
+            except (TypeError, ValueError):
+                continue
+            if 0 <= x <= DRAW_CANVAS_SIZE and 0 <= y <= DRAW_CANVAS_SIZE:
+                coords.extend((str(x), str(y)))
+        if not coords:
+            continue
+        segment = f"c{color};{','.join(coords)}|"
+        if len((out + segment).encode("utf-8")) > MAX_DRAW_GUESS_LENGTH:
+            break
+        out += segment
+    return out
+
+
+def decode_draw_payload(value: Any) -> dict[str, Any] | None:
+    """解析你画我猜载荷；非法或字段缺失返回 None。"""
+    if not isinstance(value, str):
+        return None
+    raw = clean_draw_guess_text(value)
+    parts = raw.split("|")
+    if len(parts) < 3:
+        return None
+    answer = clean_draw_word(parts[0])
+    options = [clean_draw_word(part) for part in parts[1].split("/")]
+    if len(options) != 3 or any(not item for item in options) or len(set(options)) != 3:
+        return None
+    if answer not in options:
+        return None
+    strokes: list[dict] = []
+    for segment in parts[2:]:
+        if not segment:
+            continue
+        if ";" not in segment:
+            return None
+        color_text, points_text = segment.split(";", 1)
+        if not re.fullmatch(r"c[0-6]", color_text):
+            return None
+        coords = points_text.split(",")
+        if len(coords) % 2 or len(coords) // 2 > MAX_DRAW_POINTS_PER_STROKE:
+            return None
+        points: list[tuple[int, int]] = []
+        for index in range(0, len(coords), 2):
+            if not (coords[index].isdigit() and coords[index + 1].isdigit()):
+                return None
+            x, y = int(coords[index]), int(coords[index + 1])
+            if x > DRAW_CANVAS_SIZE or y > DRAW_CANVAS_SIZE:
+                return None
+            points.append((x, y))
+        if points:
+            strokes.append({"color": int(color_text[1:]), "points": points})
+    if len(strokes) > MAX_DRAW_STROKES:
+        return None
+    return {"answer": answer, "options": options, "strokes": strokes}
+
+
 def version_key(value: Any) -> tuple[int, ...]:
     """把版本号转成可比较的元组；非法版本号返回空元组。"""
     text = clean_version(value)
@@ -177,7 +276,16 @@ def _action_text(action: str, value: Any) -> str:
         return clean_prank(value) or DEFAULT_PRANK
     if action == "remind_update":
         return clean_version(value)
+    if action == "draw_guess":
+        return clean_draw_guess_text(value)
     return ""
+
+
+def clean_request_text(action: str, value: Any) -> str:
+    """按动作选择请求 text 的清洗规则（普通消息最多 60 字，画作可达 1800 字节）。"""
+    if action == "draw_guess":
+        return clean_draw_guess_text(value)
+    return clean_text(value)
 
 
 def clean_status(value: Any) -> str:
@@ -319,6 +427,8 @@ def parse_request(payload: Any) -> dict[str, Any] | None:
         return None
     text = _action_text(action, payload.get("text"))
     if action == "message" and not text:
+        return None
+    if action == "draw_guess" and decode_draw_payload(text) is None:
         return None
     size = clean_character_size(payload.get("character_size")) if action == "visit" else 0
     digest = clean_character_sha256(payload.get("character_sha256")) if size else ""
