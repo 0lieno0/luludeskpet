@@ -25,9 +25,11 @@ PEER_STATUS_TEXT = {
 }
 LAN_BUBBLE_DURATION_MS = 10000
 POKE_BUBBLE_DURATION_MS = 7000
-AUTO_ACCEPT_ACTIONS = frozenset({"poke", "message"})
+CAT_TOY_BUBBLE_DURATION_MS = 8000
+AUTO_ACCEPT_ACTIONS = frozenset({"poke", "message", "cat_toy"})
 OUTCOME_TEXT = {
     "poke": "已戳了戳「{name}」",
+    "cat_toy": "已用逗噜棒逗了逗「{name}」",
     "message": "消息已发给「{name}」",
     "visit": "「{name}」欢迎你的噜噜去串门，已经出发啦～",
 }
@@ -201,6 +203,13 @@ class LanController(QObject):
                 bubble_duration_ms=POKE_BUBBLE_DURATION_MS,
                 bubble_closable=True,
             )
+        elif request.action == "cat_toy":
+            # 逗噜棒：对方桌宠保持当前形象和大小，追着红点跑约 8 秒。
+            self.pet_window.trigger_cat_toy(
+                f"「{name}」拿着逗噜棒逗你玩～",
+                bubble_duration_ms=CAT_TOY_BUBBLE_DURATION_MS,
+                bubble_closable=True,
+            )
         elif request.action == "message":
             self._notify(f"「{name}」对你说：{request.text}")
         elif request.action == "visit":
@@ -271,6 +280,9 @@ class LanController(QObject):
     def poke(self, peer: LanPeer) -> None:
         self._send_async(peer, "poke", "")
 
+    def cat_toy(self, peer: LanPeer) -> None:
+        self._send_async(peer, "cat_toy", "")
+
     def invite_visit(self, peer: LanPeer) -> None:
         # 出发前同步一次当前形象；自定义形象把图片字节一起带给对方。
         self._sync_service_character(force=True)
@@ -338,6 +350,9 @@ class LanController(QObject):
                     poke = QAction("戳一戳", peer_menu)
                     poke.triggered.connect(lambda checked=False, p=peer: self.poke(p))
                     peer_menu.addAction(poke)
+                    cat_toy = QAction("逗噜棒", peer_menu)
+                    cat_toy.triggered.connect(lambda checked=False, p=peer: self.cat_toy(p))
+                    peer_menu.addAction(cat_toy)
                     message = QAction("发消息…", peer_menu)
                     message.triggered.connect(lambda checked=False, p=peer: self.send_message(p))
                     peer_menu.addAction(message)

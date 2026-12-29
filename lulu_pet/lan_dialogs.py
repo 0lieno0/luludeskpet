@@ -108,6 +108,7 @@ QPushButton#closeButton:hover {
 
 CONSENT_TEXT = {
     "poke": "「{name}」想戳一戳你",
+    "cat_toy": "「{name}」想拿逗噜棒逗逗你",
     "message": "「{name}」想对你说句话：",
     "visit": "「{name}」的噜噜想来你的桌面串门一会儿",
 }

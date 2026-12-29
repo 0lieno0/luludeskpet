@@ -2,6 +2,8 @@ import random
 import unittest
 
 from lulu_pet.motion import (
+    CAT_TOY_SECONDS,
+    CAT_TOY_TICKS,
     POKE_FLY_TICKS,
     DesktopBounds,
     MotionEngine,
@@ -167,6 +169,51 @@ class MotionEngineTests(unittest.TestCase):
                     engine.tick()
                 self.assertEqual(engine.mode, MotionMode.IDLE)
                 self.assertEqual(engine.y, 1040 - height)
+
+
+    def test_cat_toy_chase_lasts_about_eight_seconds(self):
+        self.assertEqual(round(CAT_TOY_TICKS * 0.055), 8)
+        self.assertEqual(CAT_TOY_SECONDS, 8.0)
+
+    def test_chasing_follows_laser_and_ends_on_ground(self):
+        random.seed(7)
+        engine = MotionEngine(DesktopBounds(0, 0, 1280, 720), size=(184, 151), x=600, y=720 - 151)
+        engine.start_chasing()
+        self.assertEqual(engine.mode, MotionMode.CHASING)
+        floor_y = engine.floor_y
+        xs: list[int] = []
+        laser_xs: list[float] = []
+        for _ in range(CAT_TOY_TICKS):
+            frame = engine.tick()
+            self.assertGreaterEqual(frame.x, 0)
+            self.assertLessEqual(frame.x, 1280 - 184)
+            self.assertGreaterEqual(frame.y, 0)
+            self.assertLessEqual(frame.y, floor_y)
+            self.assertGreaterEqual(engine.laser_x, 60)
+            self.assertLessEqual(engine.laser_x, 1280 - 60)
+            self.assertGreaterEqual(engine.laser_y, 80)
+            self.assertLessEqual(engine.laser_y, int(720 * 0.68))
+            xs.append(frame.x)
+            laser_xs.append(engine.laser_x)
+            if engine.mode != MotionMode.CHASING:
+                break
+        self.assertEqual(engine.mode, MotionMode.IDLE)
+        self.assertEqual(engine.y, floor_y)
+        self.assertGreater(max(laser_xs) - min(laser_xs), 80)
+        self.assertGreater(max(xs) - min(xs), 40)
+
+    def test_end_chasing_puts_pet_back_on_ground_idle(self):
+        random.seed(1)
+        engine = MotionEngine(DesktopBounds(0, 0, 800, 600), size=(180, 150), x=300, y=450)
+        engine.start_chasing()
+        for _ in range(10):
+            engine.tick()
+        engine.end_chasing()
+        self.assertEqual(engine.mode, MotionMode.IDLE)
+        self.assertEqual(engine.y, engine.floor_y)
+
+    def test_chasing_is_not_selectable_for_idle_wander(self):
+        self.assertNotIn(MotionMode.CHASING, selectable_motion_modes())
 
 
 if __name__ == "__main__":

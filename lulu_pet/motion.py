@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import random
 from dataclasses import dataclass
 from enum import StrEnum
@@ -17,6 +18,7 @@ class MotionMode(StrEnum):
     DRAGGED = "dragged"
     FALLING = "falling"
     FLYING = "flying"
+    CHASING = "chasing"
 
 
 POKE_FLY_SECONDS = 10.0
@@ -30,6 +32,17 @@ FLY_FLOOR_VY_RANGE = (34.0, 56.0)
 FLY_TOP_KICK_RANGE = (2.0, 8.0)
 # 空中每隔若干 tick 随机推一把，让弹跳覆盖全屏、不陷入固定轨迹。
 FLY_RANDOM_KICK_INTERVAL = 45
+
+CAT_TOY_SECONDS = 8.0
+CAT_TOY_TICKS = 145  # 约 8 秒（桌宠 tick 间隔 55ms）；窗口按真实时间兜底
+CAT_DOT_LEG_TICKS_RANGE = (16, 30)  # 红点每段随机折返约 0.9–1.6 秒
+CAT_DOT_MARGIN_X = 60
+CAT_DOT_MARGIN_TOP = 80
+CAT_DOT_BOTTOM_RATIO = 0.68
+CAT_CHASE_MAX_SPEED = 24.0  # 像素/tick，约 440 像素/秒
+CAT_HOP_HEIGHT = 14.0
+CAT_HOP_NEAR_HEIGHT = 28.0
+CAT_HOP_FADE_TICKS = 10
 
 
 def selectable_motion_modes() -> tuple[MotionMode, ...]:
@@ -92,6 +105,16 @@ class MotionEngine:
         self.velocity_y = 0.0
         self.velocity_x = 0.0
         self._fly_ticks = 0
+        self.laser_x = float(self.x + self.width / 2)
+        self.laser_y = float(self.bounds.top + self.bounds.height * 0.3)
+        self._laser_from_x = self.laser_x
+        self._laser_from_y = self.laser_y
+        self._laser_to_x = self.laser_x
+        self._laser_to_y = self.laser_y
+        self._laser_leg_ticks = 0
+        self._laser_leg_total = 1
+        self._chase_ticks = 0
+        self._chase_velocity_x = 0.0
 
     def start_flying(self, duration_ticks: int = POKE_FLY_TICKS) -> None:
         """被戳一戳：让桌宠在全屏范围内随机弹跳乱飞，结束后自然落回地面。"""
@@ -101,6 +124,30 @@ class MotionEngine:
         self.velocity_x = random.choice((-1, 1)) * random.uniform(*FLY_INITIAL_VX_RANGE)
         self.velocity_y = -random.uniform(*FLY_INITIAL_VY_RANGE)
         self.facing = -1 if self.velocity_x < 0 else 1
+
+    def start_chasing(self, duration_ticks: int = CAT_TOY_TICKS) -> None:
+        """逗噜棒：红点在全屏随机移动，桌宠贴着地面追光点并小跳，结束后落回待机。"""
+        self.mode = MotionMode.CHASING
+        self.ticks_left = max(1, int(duration_ticks))
+        self._chase_ticks = 0
+        self._chase_velocity_x = 0.0
+        self.laser_x = random.uniform(*self._laser_x_range())
+        self.laser_y = random.uniform(*self._laser_y_range())
+        self._laser_from_x = self.laser_x
+        self._laser_from_y = self.laser_y
+        self._laser_to_x = self.laser_x
+        self._laser_to_y = self.laser_y
+        self._laser_leg_ticks = 1
+        self._laser_leg_total = 1
+        self.facing = 1 if self.laser_x >= self.x + self.width / 2 else -1
+
+    def end_chasing(self) -> None:
+        """立即结束逗噜棒追逐：红点消失，桌宠落地待机。"""
+        if self.mode != MotionMode.CHASING:
+            return
+        self._chase_velocity_x = 0.0
+        self.y = self.floor_y
+        self.start(MotionMode.IDLE)
 
     def end_flying(self) -> None:
         """立即结束乱飞，转为自然下落（已在地面则直接回到待机）。"""
@@ -156,6 +203,9 @@ class MotionEngine:
             return self._frame()
         if self.mode == MotionMode.FLYING:
             self._fly()
+            return self._frame()
+        if self.mode == MotionMode.CHASING:
+            self._chase()
             return self._frame()
         if self.mode == MotionMode.FALLING:
             self._fall()
@@ -226,6 +276,82 @@ class MotionEngine:
         self.ticks_left -= 1
         if self.ticks_left <= 0:
             self.end_flying()
+
+    def _laser_x_range(self) -> tuple[float, float]:
+        left = self.bounds.left + CAT_DOT_MARGIN_X
+        right = self.bounds.right - CAT_DOT_MARGIN_X
+        if right <= left:
+            center = self.bounds.left + self.bounds.width / 2.0
+            return center, center
+        return float(left), float(right)
+
+    def _laser_y_range(self) -> tuple[float, float]:
+        top = self.bounds.top + CAT_DOT_MARGIN_TOP
+        bottom = self.bounds.top + max(CAT_DOT_MARGIN_TOP + 40, int(self.bounds.height * CAT_DOT_BOTTOM_RATIO))
+        if bottom <= top:
+            bottom = top + 40
+        return float(top), float(bottom)
+
+    def _pick_laser_waypoint(self) -> None:
+        x_min, x_max = self._laser_x_range()
+        y_min, y_max = self._laser_y_range()
+        target_x = self.laser_x
+        for _ in range(8):
+            candidate_x = random.uniform(x_min, x_max)
+            candidate_y = random.uniform(y_min, y_max)
+            if abs(candidate_x - self.laser_x) >= min(140.0, (x_max - x_min) * 0.3):
+                target_x = candidate_x
+                target_y = candidate_y
+                break
+        else:
+            target_x = x_min if self.laser_x >= (x_min + x_max) / 2 else x_max
+            target_y = random.uniform(y_min, y_max)
+        self._laser_from_x = self.laser_x
+        self._laser_from_y = self.laser_y
+        self._laser_to_x = target_x
+        self._laser_to_y = target_y
+        self._laser_leg_total = max(1, random.randint(*CAT_DOT_LEG_TICKS_RANGE))
+        self._laser_leg_ticks = 0
+
+    def _chase(self) -> None:
+        """红点分段缓入缓出移动；桌宠在地面横向追红点的 x 位置，贴近时蹦得更高。"""
+        if self._laser_leg_ticks >= self._laser_leg_total:
+            self._pick_laser_waypoint()
+        self._laser_leg_ticks += 1
+        u = min(1.0, self._laser_leg_ticks / self._laser_leg_total)
+        eased = 2 * u * u if u < 0.5 else 1 - ((-2 * u + 2) ** 2) / 2
+        self.laser_x = self._laser_from_x + (self._laser_to_x - self._laser_from_x) * eased
+        self.laser_y = self._laser_from_y + (self._laser_to_y - self._laser_from_y) * eased
+
+        target_x = self.laser_x - self.width / 2.0
+        dx = target_x - self.x
+        max_speed = min(CAT_CHASE_MAX_SPEED, 10.0 + self._chase_ticks * 0.14) * self.speed_scale
+        if abs(dx) > 6.0:
+            desired_vx = math.copysign(min(max_speed, 3.0 + abs(dx) * 0.28), dx)
+        else:
+            desired_vx = 0.0
+        self._chase_velocity_x += (desired_vx - self._chase_velocity_x) * 0.35
+        self.x = self._clamp_x(round(self.x + self._chase_velocity_x))
+        if abs(self._chase_velocity_x) > 0.5:
+            self.facing = 1 if self._chase_velocity_x > 0 else -1
+
+        near = abs(dx) <= self.width * 1.15
+        hop_amp = CAT_HOP_NEAR_HEIGHT if near else CAT_HOP_HEIGHT
+        fade = min(1.0, max(0, self.ticks_left) / CAT_HOP_FADE_TICKS)
+        activity = min(1.0, 0.35 + abs(self._chase_velocity_x) / 12.0)
+        hop = abs(math.sin(self._chase_ticks * 0.26 + 0.5)) * hop_amp * fade * activity
+        ground_y = self.floor_y - hop
+        if self.y < ground_y:
+            # 从空中（例如打断戳飞）平滑降回地面，避免瞬移。
+            self.y = min(ground_y, self.y + max(2.0, (ground_y - self.y) * 0.35))
+        else:
+            self.y = ground_y
+        self.y = self._clamp_y(round(self.y))
+
+        self._chase_ticks += 1
+        self.ticks_left -= 1
+        if self.ticks_left <= 0:
+            self.end_chasing()
 
     def _choose_next_mode(self) -> None:
         self.start(random.choice(selectable_motion_modes()))

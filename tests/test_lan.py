@@ -17,6 +17,7 @@ from PySide6.QtGui import QMouseEvent
 from PySide6.QtWidgets import QApplication, QPushButton
 
 from lulu_pet.lan_controller import (
+    CAT_TOY_BUBBLE_DURATION_MS,
     LAN_BUBBLE_DURATION_MS,
     POKE_BUBBLE_DURATION_MS,
     LanController,
@@ -136,6 +137,10 @@ class LanProtocolTests(unittest.TestCase):
 
         poke = parse_request(build_request("req-12345678", "b" * 32, "小红", "poke", "ignored"))
         self.assertEqual(poke["text"], "")
+
+        cat_toy = parse_request(build_request("req-" + "a" * 8, "b" * 32, "小红", "cat_toy"))
+        self.assertEqual(cat_toy["action"], "cat_toy")
+        self.assertEqual(cat_toy["text"], "")
 
     def test_request_carries_and_sanitizes_character_file(self):
         visit = parse_request(
@@ -670,6 +675,64 @@ class LanControllerTests(unittest.TestCase):
         self.assertEqual(self.window.motion.mode, MotionMode.FLYING)
         self.assertTrue(self.window._poke_flying_active)
 
+    def test_cat_toy_is_auto_accepted_and_pet_chases_keeping_character_and_size(self):
+        calls = self._ask_returning(False)
+        self.window.set_character_scale_percent(125, save=False)
+        body = self.window._character_assets["body"]
+        self.window._set_body_character(body, save=False)
+        character_key_before = self.window._character_key
+        size_before = (self.window.width(), self.window.height())
+        self.fake.events.put(("incoming", IncomingRequest("req-55555551", _peer(), "cat_toy", "")))
+        self.lan._poll()
+
+        self.assertEqual(calls, [])
+        self.assertEqual(self.fake.responded, [("req-55555551", True, "accepted")])
+        self.assertTrue(self.window._chase_active)
+        self.assertEqual(self.window.motion.mode, MotionMode.CHASING)
+        self.assertTrue(self.window._laser_dot.isVisible())
+        self.assertIn("逗噜棒", self.window._bubble.label.text())
+        self.assertEqual(self.window._bubble._timer.interval(), CAT_TOY_BUBBLE_DURATION_MS)
+        self.assertFalse(self.window._sticker_active)
+        self.assertEqual((self.window.width(), self.window.height()), size_before)
+        self.assertEqual(self.window._character_assets["body"], body)
+        self.assertEqual(self.window._character_key, character_key_before)
+
+        for _ in range(30):
+            self.window._on_tick()
+        self.assertEqual(self.window.motion.mode, MotionMode.CHASING)
+        self.assertEqual((self.window.width(), self.window.height()), size_before)
+        self.assertEqual(self.window._character_assets["body"], body)
+        self.assertEqual(self.window._character_key, character_key_before)
+
+        for _ in range(400):
+            if not self.window._chase_active:
+                break
+            self.window._on_tick()
+        self.assertFalse(self.window._chase_active)
+        self.assertEqual(self.window.motion.mode, MotionMode.IDLE)
+        self.assertFalse(self.window._laser_dot.isVisible())
+        self.assertEqual(self.window.motion.y, self.window.motion.floor_y)
+        self.assertEqual((self.window.width(), self.window.height()), size_before)
+
+    def test_cat_toy_ends_by_wall_clock_after_eight_seconds(self):
+        with mock.patch("lulu_pet.pet_window.time.monotonic", return_value=50.0):
+            self.window.trigger_cat_toy()
+        self.assertEqual(self.window.motion.mode, MotionMode.CHASING)
+        with mock.patch("lulu_pet.pet_window.time.monotonic", return_value=58.5):
+            self.window._on_tick()
+        self.assertEqual(self.window.motion.mode, MotionMode.IDLE)
+        self.assertFalse(self.window._chase_active)
+        self.assertFalse(self.window._laser_dot.isVisible())
+        self.assertEqual(self.window.motion.y, self.window.motion.floor_y)
+
+    def test_poke_interrupts_cat_toy_chase(self):
+        self.window.trigger_cat_toy()
+        self.assertTrue(self.window._chase_active)
+        self.window.trigger_poked()
+        self.assertFalse(self.window._chase_active)
+        self.assertFalse(self.window._laser_dot.isVisible())
+        self.assertEqual(self.window.motion.mode, MotionMode.FLYING)
+
     def test_message_is_auto_accepted_without_consent_dialog(self):
         calls = self._ask_returning(False)
         self.fake.events.put(("incoming", IncomingRequest("req-22222222", _peer(), "message", "你好")))
@@ -858,12 +921,15 @@ class LanControllerTests(unittest.TestCase):
         self.assertTrue(any(text.startswith("我的昵称：") for text in texts))
 
         red_menu = submenu_by_text(lan_menu, "小红（在线）")
-        self.assertEqual(action_texts(red_menu), ["戳一戳", "发消息…", "过去串门"])
+        self.assertEqual(action_texts(red_menu), ["戳一戳", "逗噜棒", "发消息…", "过去串门"])
         next(action for action in red_menu.actions() if action.text() == "过去串门").trigger()
         self.assertTrue(wait_until(lambda: self.fake.sent, timeout=2.0))
         self.assertEqual(self.fake.sent[0][1], "visit")
         self.assertEqual(self.fake.character, self.window._character_assets["body"].name)
         self.assertEqual(self.fake.scale, self.window.settings.character_scale_percent)
+        next(action for action in red_menu.actions() if action.text() == "逗噜棒").trigger()
+        self.assertTrue(wait_until(lambda: len(self.fake.sent) >= 2, timeout=2.0))
+        self.assertEqual(self.fake.sent[1][1], "cat_toy")
 
     def test_empty_peer_list_shows_hint(self):
         menu = self.window.context_menu()
@@ -929,6 +995,8 @@ class LanDialogAndGuestTests(unittest.TestCase):
         self.assertEqual(poke.hint_label.text(), "「小明」想戳一戳你")
         visit = LanConsentDialog("小明", "visit")
         self.assertIn("来你的桌面串门", visit.hint_label.text())
+        cat_toy = LanConsentDialog("小明", "cat_toy")
+        self.assertIn("逗噜棒", cat_toy.hint_label.text())
         self.assertIsNone(visit.quote_label)
         self.assertIsNone(poke.quote_label)
 
