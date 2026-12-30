@@ -63,6 +63,7 @@ from .paths import (
     user_characters_dir,
     user_favorites_path,
 )
+from .prank_overlay import DEFAULT_ANCHORS, SCOOTER_ANCHORS, paint_prank_overlay
 from .settings import SettingsStore
 from .settings_dialog import CharacterSizeDialog, SettingsDialog
 from .sticker_popup import StickerPopup
@@ -950,8 +951,17 @@ class PetWindow(QWidget):
         if self._prank_kind:
             self._paint_prank_overlay(painter)
 
+    def _prank_anchor_profile(self):
+        """恶作剧覆盖层锚点：默认摩托噜噜按实际五官位置校准，其余形象沿用居中比例。"""
+        if self._sticker_active or self._character_key not in ("", "body"):
+            return DEFAULT_ANCHORS
+        body = self._character_assets.get("body")
+        if body is not None and body.name == DEFAULT_CHARACTER_GIF:
+            return SCOOTER_ANCHORS
+        return DEFAULT_ANCHORS
+
     def _paint_prank_overlay(self, painter: QPainter) -> None:
-        """恶作剧覆盖层：按当前形象绘制区域定位墨镜/圣诞帽/纸条。"""
+        """恶作剧覆盖层：按当前形象绘制区域绘制墨镜/圣诞帽/告示牌（新素材风格）。"""
         if self._sticker_active and not self._sticker_pixmap.isNull():
             source_size = self._sticker_pixmap.size()
         elif not self._pixmap.isNull():
@@ -959,112 +969,7 @@ class PetWindow(QWidget):
         else:
             return
         target = self._fit_rect(source_size)
-        w = float(target.width())
-        h = float(target.height())
-        left = float(target.x())
-        top = float(target.y())
-        cx = left + w / 2.0
-        painter.save()
-        if self._prank_kind == "sunglasses":
-            lens_w = max(10.0, w * 0.24)
-            lens_h = max(6.0, h * 0.12)
-            eye_y = top + h * 0.40
-            painter.setPen(QPen(QColor(18, 18, 18, 245), max(1.0, w * 0.012)))
-            painter.setBrush(QColor(18, 18, 18, 235))
-            for sign in (-1, 1):
-                lens = QRectF(cx + sign * w * 0.145 - lens_w / 2.0, eye_y - lens_h / 2.0, lens_w, lens_h)
-                painter.drawRoundedRect(lens, lens_h * 0.36, lens_h * 0.36)
-            painter.setPen(QPen(QColor(18, 18, 18, 240), max(2.0, w * 0.024)))
-            painter.drawLine(QPointF(cx - w * 0.03, eye_y), QPointF(cx + w * 0.03, eye_y))
-            # 镜片高光
-            painter.setPen(QPen(QColor(255, 255, 255, 120), max(1.0, w * 0.012)))
-            for sign in (-1, 1):
-                hx = cx + sign * w * 0.145 - lens_w * 0.22
-                painter.drawLine(QPointF(hx, eye_y - lens_h * 0.18), QPointF(hx + lens_w * 0.22, eye_y - lens_h * 0.28))
-        elif self._prank_kind == "santa_hat":
-            # B 款：歪戴软钩帽（圆润弯钩帽身 + 云朵绒边 + 垂坠大绒球）
-            hat_w = max(18.0, w * 0.50)
-            hat_h = max(14.0, h * 0.30)
-            hx = cx - hat_w * 0.50
-            base_y = top + h * 0.28
-            path = QPainterPath()
-            path.moveTo(hx, base_y)
-            path.cubicTo(hx - hat_w * 0.02, base_y - hat_h * 0.52,
-                         hx + hat_w * 0.14, base_y - hat_h * 0.92,
-                         hx + hat_w * 0.48, base_y - hat_h * 0.94)
-            path.cubicTo(hx + hat_w * 0.84, base_y - hat_h * 1.02,
-                         hx + hat_w * 1.12, base_y - hat_h * 0.86,
-                         hx + hat_w * 1.18, base_y - hat_h * 0.54)
-            path.cubicTo(hx + hat_w * 1.08, base_y - hat_h * 0.60,
-                         hx + hat_w * 0.96, base_y - hat_h * 0.64,
-                         hx + hat_w * 0.90, base_y - hat_h * 0.68)
-            path.cubicTo(hx + hat_w * 0.84, base_y - hat_h * 0.86,
-                         hx + hat_w * 0.94, base_y - hat_h * 0.36,
-                         hx + hat_w, base_y)
-            path.closeSubpath()
-            painter.setPen(QPen(QColor(158, 34, 34, 255), max(1.0, w * 0.012)))
-            painter.setBrush(QColor(232, 62, 62, 255))
-            painter.drawPath(path)
-            # 帽身柔和高光
-            highlight = QPainterPath()
-            highlight.moveTo(hx + hat_w * 0.16, base_y - hat_h * 0.40)
-            highlight.cubicTo(hx + hat_w * 0.24, base_y - hat_h * 0.72,
-                              hx + hat_w * 0.44, base_y - hat_h * 0.80,
-                              hx + hat_w * 0.56, base_y - hat_h * 0.80)
-            painter.setPen(QPen(QColor(255, 138, 132, 255), max(1.5, w * 0.018)))
-            painter.setBrush(Qt.NoBrush)
-            painter.drawPath(highlight)
-            # 云朵状蓬松白绒边
-            brim_r = max(2.0, hat_h * 0.28 * 0.62)
-            brim_centers = []
-            for i in range(9):
-                t = i / 8.0
-                bx = hx - hat_w * 0.06 + hat_w * 1.12 * t
-                by = base_y - brim_r * 0.22 - math.sin(t * math.pi) * brim_r * 0.18
-                rr = brim_r * (0.92 + 0.14 * math.sin(t * math.pi))
-                brim_centers.append((bx, by, rr))
-            painter.setPen(QPen(QColor(128, 92, 92, 255), max(0.6, w * 0.005)))
-            painter.setBrush(QColor(255, 253, 248, 255))
-            for bx, by, rr in brim_centers:
-                painter.drawEllipse(QPointF(bx, by), rr + 0.8, rr + 0.8)
-            painter.setPen(Qt.NoPen)
-            for bx, by, rr in brim_centers:
-                painter.drawEllipse(QPointF(bx, by), rr, rr)
-            # 垂坠大绒球（多圆簇蓬松感）
-            pom_x, pom_y, pom_r = hx + hat_w * 1.15, base_y - hat_h * 0.50, max(3.0, hat_h * 0.26)
-            pom_offsets = ((0, 0, 1.0), (-0.52, -0.18, 0.66), (0.52, -0.20, 0.66),
-                           (-0.34, 0.46, 0.62), (0.36, 0.44, 0.62), (0, -0.56, 0.62))
-            painter.setPen(QPen(QColor(128, 92, 92, 255), max(0.6, w * 0.005)))
-            painter.setBrush(QColor(255, 253, 248, 255))
-            for ox, oy, k in pom_offsets:
-                rr = pom_r * k
-                painter.drawEllipse(QPointF(pom_x + ox * pom_r, pom_y + oy * pom_r), rr + 0.8, rr + 0.8)
-            painter.setPen(Qt.NoPen)
-            for ox, oy, k in pom_offsets:
-                rr = pom_r * k
-                painter.drawEllipse(QPointF(pom_x + ox * pom_r, pom_y + oy * pom_r), rr, rr)
-            painter.setBrush(QColor(255, 255, 255, 255))
-            painter.drawEllipse(QPointF(pom_x - pom_r * 0.22, pom_y - pom_r * 0.36),
-                                pom_r * 0.20, pom_r * 0.18)
-        elif self._prank_kind == "note":
-            note_w = max(30.0, w * 0.56)
-            note_h = max(16.0, h * 0.26)
-            nx = cx - note_w / 2.0
-            ny = top + h * 0.48
-            painter.translate(cx, ny + note_h / 2.0)
-            painter.rotate(-6)
-            painter.translate(-cx, -(ny + note_h / 2.0))
-            painter.setPen(QPen(QColor(160, 120, 40, 235), max(1.0, w * 0.012)))
-            painter.setBrush(QColor(255, 232, 130, 248))
-            painter.drawRect(QRectF(nx, ny, note_w, note_h))
-            font = QFont(self.font())
-            font.setFamilies(["Microsoft YaHei", "Microsoft YaHei UI", "SimHei"])
-            font.setBold(True)
-            font.setPixelSize(max(8, int(note_h * 0.62)))
-            painter.setFont(font)
-            painter.setPen(QColor(70, 45, 20))
-            painter.drawText(QRectF(nx, ny, note_w, note_h), Qt.AlignCenter, "我是猪")
-        painter.restore()
+        paint_prank_overlay(painter, self._prank_kind, QRectF(target), self._prank_anchor_profile())
 
     def closeEvent(self, event):  # noqa: N802 - Qt override
         self.save_state()
