@@ -24,7 +24,7 @@
 1. 在 lulu 分支上工作；新功能开 feat/xxx；不 force push、不改写历史。
 2. 版本号三处必须一致：VERSION、lulu_pet/__init__.py、pyproject.toml，由 release.py 统一改，不手改。
 3. 不提交 config/settings.json、config/lan.json、config/*_records.json、config/character_favorites.json（.gitignore 已覆盖，别加 -f）。
-4. push 失败时带参数重试：git -c http.curloptResolve="github.com:443:20.27.177.113" push。
+4. git push 之前必须先问我并得到明确同意，不得自行推送（commit 可以）。push 失败时带参数重试：git -c http.curloptResolve="github.com:443:20.27.177.113" push。
 5. push 之后必须等 CI 结束并把最终结果回报给我，不能只说「已推送」。
 6. 禁止用「应该可以」「测试通过」当结论；必须贴实际执行的命令和输出末尾几行。
 7. 不确定的文件名 / API / 字段先问我或先 Grep 确认，禁止臆造。
