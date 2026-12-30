@@ -10,7 +10,7 @@ from PySide6.QtGui import QMouseEvent
 from PySide6.QtWidgets import QApplication
 
 from lulu_pet.assets import AssetManager
-from lulu_pet.care import CareEngine, CareState, CareStore
+from lulu_pet.care import FOODS, CareEngine, CareState, CareStore
 from lulu_pet.care_panel import CarePanel
 from lulu_pet.controller import PetController
 from lulu_pet.models import PetSettings
@@ -142,6 +142,7 @@ class CareWindowTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             window, _ = make_window(tmp)
             try:
+                window.open_care_panel()
                 self.assertTrue(window.start_care_action("sleep"))
                 self.assertTrue(window._care_sleeping)
                 for _ in range(45):
@@ -248,7 +249,7 @@ class CareWindowTests(unittest.TestCase):
             finally:
                 window.close()
 
-    def test_closing_care_panel_restores_original_character(self):
+    def test_closing_care_panel_in_default_state_restores_original_character(self):
         with tempfile.TemporaryDirectory() as tmp:
             window, _ = make_window(tmp)
             try:
@@ -256,15 +257,59 @@ class CareWindowTests(unittest.TestCase):
                 self.assertTrue(window._care_form_active)
                 self.assertEqual(window._character_key, "care_idle")
 
-                self.assertTrue(window.start_care_action("bath"))
-                self.assertEqual(window._care_action, "bath")
-
                 window._care_panel.hide()
 
                 self.assertFalse(window._care_form_active)
-                self.assertIsNone(window._care_action)
                 self.assertEqual(window._character_key, "body")
                 self.assertEqual(window._character_assets["body"].name, "qq_lulu_12.gif")
+            finally:
+                window.close()
+
+    def test_closing_panel_during_bath_keeps_form_until_pet_clicked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            window, _ = make_window(tmp)
+            try:
+                window.open_care_panel()
+                self.assertTrue(window.start_care_action("bath"))
+                window._care_panel.hide()
+
+                # 沐浴动作中关闭面板：不打断动作，也不立即切回原形象
+                self.assertTrue(window._care_form_active)
+                self.assertEqual(window._care_action, "bath")
+                self.assertEqual(window._character_key, "care_idle")
+
+                for _ in range(40):
+                    window._advance_care_action()
+                self.assertIsNone(window._care_action)
+                self.assertTrue(window._care_form_active)
+                self.assertEqual(window._character_key, "care_idle")
+
+                # 点击一次噜噜后才恢复原来的形象
+                window.mouseReleaseEvent(FakeMouseEvent(Qt.LeftButton))
+                self.assertFalse(window._care_form_active)
+                self.assertEqual(window._character_key, "body")
+                self.assertEqual(window._character_assets["body"].name, "qq_lulu_12.gif")
+            finally:
+                window.close()
+
+    def test_closing_panel_during_sleep_wakes_and_restores_on_click(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            window, _ = make_window(tmp)
+            try:
+                window.open_care_panel()
+                self.assertTrue(window.start_care_action("sleep"))
+                window._care_panel.hide()
+                self.assertTrue(window._care_sleeping)
+                self.assertTrue(window._care_form_active)
+
+                window.mouseReleaseEvent(FakeMouseEvent(Qt.LeftButton))
+
+                self.assertFalse(window._care_sleeping)
+                self.assertIsNone(window._care_action)
+                self.assertFalse(window._care_form_active)
+                self.assertEqual(window._character_key, "body")
+                self.assertEqual(window._character_assets["body"].name, "qq_lulu_12.gif")
+                self.assertEqual(window.care.snapshot()["bond"], 1)
             finally:
                 window.close()
 
@@ -304,6 +349,21 @@ class CarePanelTests(unittest.TestCase):
 
             panel.refresh(engine, now=1000.0 + 121.0)
             self.assertTrue(panel._action_buttons["bath"].isEnabled())
+        finally:
+            panel.close()
+
+    def test_food_and_action_layout_is_aligned(self):
+        panel = CarePanel()
+        try:
+            panel.show()
+            self.app.processEvents()
+            self.assertEqual(len({b.width() for b in panel._action_buttons.values()}), 1)
+            self.assertEqual(len({b.width() for b in panel._food_buttons.values()}), 1)
+            self.assertEqual(len({b.height() for b in panel._food_buttons.values()}), 1)
+            for food in FOODS:
+                text = panel._food_buttons[food.id].text()
+                self.assertTrue(text.startswith(f"{food.name}\n"))
+                self.assertEqual(len(text.split("\n")), 3, text)
         finally:
             panel.close()
 

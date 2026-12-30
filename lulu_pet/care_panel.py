@@ -65,7 +65,7 @@ QPushButton#careCloseButton {
     border: none;
     font-size: 16px;
     font-weight: 700;
-    padding: 0;
+    padding: 0 0 2px 0;
 }
 QPushButton#careCloseButton:hover {
     background-color: rgba(199, 134, 82, 80);
@@ -121,6 +121,7 @@ QToolButton#foodButton:hover {
 QToolButton#foodButton:checked {
     background-color: #FFE8C9;
     border: 2px solid #F08A2C;
+    padding: 3px 1px;
     color: #3B271C;
 }
 QToolButton#foodButton:disabled {
@@ -149,6 +150,16 @@ QLabel#foodHint {
     font-size: 11px;
 }
 """
+
+
+def food_button_text(food) -> str:
+    """食物卡片文案固定三行：名称 + 两行效果，避免文字被省略号截断且各卡片对齐。"""
+    tokens = food.summary.split()
+    if len(tokens) <= 2:
+        lines = tokens
+    else:
+        lines = [" ".join(tokens[i : i + 2]) for i in range(0, len(tokens), 2)]
+    return "\n".join([food.name, *lines[:2]])
 
 
 class CarePanel(DraggableDialogMixin, QWidget):
@@ -239,15 +250,16 @@ class CarePanel(DraggableDialogMixin, QWidget):
             self._stat_values[key] = value
 
         actions = QHBoxLayout()
-        actions.setSpacing(6)
+        actions.setSpacing(4)
         for key, label, icon_name in CARE_BUTTONS:
             button = QToolButton()
             button.setObjectName("careActionButton")
             button.setText(label)
-            button.setIcon(load_icon(icon_name, 28))
-            button.setIconSize(load_icon(icon_name, 28).size())
+            icon_pixmap = load_icon(icon_name, 28)
+            button.setIcon(icon_pixmap)
+            button.setIconSize(icon_pixmap.size())
             button.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
-            button.setFixedSize(54, 58)
+            button.setFixedSize(56, 58)
             button.setCursor(Qt.PointingHandCursor)
             button.clicked.connect(lambda checked=False, key=key: self._on_action_clicked(key))
             actions.addWidget(button)
@@ -259,7 +271,8 @@ class CarePanel(DraggableDialogMixin, QWidget):
         layout.addWidget(hint)
 
         grid = QGridLayout()
-        grid.setSpacing(6)
+        grid.setHorizontalSpacing(4)
+        grid.setVerticalSpacing(6)
         self._food_group = QButtonGroup(self)
         self._food_group.setExclusive(True)
         for index, food in enumerate(FOODS):
@@ -267,12 +280,12 @@ class CarePanel(DraggableDialogMixin, QWidget):
             button.setObjectName("foodButton")
             button.setCheckable(True)
             button.setChecked(food.id == self._selected_food)
-            button.setText(f"{food.name}\n{food.summary}")
-            button.setIcon(load_icon(f"food_{food.id}", 44))
-            button.setIconSize(load_icon(f"food_{food.id}", 44).size())
+            button.setText(food_button_text(food))
+            food_pixmap = load_icon(f"food_{food.id}", 44)
+            button.setIcon(food_pixmap)
+            button.setIconSize(food_pixmap.size())
             button.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
-            button.setFixedHeight(86)
-            button.setSizePolicy(button.sizePolicy().horizontalPolicy(), button.sizePolicy().verticalPolicy())
+            button.setFixedSize(116, 98)
             button.setCursor(Qt.PointingHandCursor)
             button.clicked.connect(lambda checked=False, food_id=food.id: self._select_food(food_id))
             self._food_group.addButton(button)

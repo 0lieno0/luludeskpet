@@ -332,9 +332,14 @@ class PetWindow(QWidget):
         self.start_care_action(action, food_id or None)
 
     def _on_care_panel_closed(self) -> None:
-        """退出照顾面板：结束当前养成动作，切回用户原来的形象。"""
-        if self._care_form_active or self._care_action:
+        """退出面板：默认状态直接切回原形象；仍在洗澡/睡觉等动作中则保留形态，点击噜噜一次后才恢复原形象。"""
+        if self._care_action:
+            return
+        if self._care_form_active:
             self._leave_care_form()
+
+    def _care_panel_visible(self) -> bool:
+        return self._care_panel is not None and self._care_panel.isVisible()
 
     def start_care_action(self, action: str, food_id: str | None = None) -> bool:
         """触发一次养成互动：结算数值 → 播放 256 动作序列 → 播完回养成待机。"""
@@ -1250,6 +1255,8 @@ class PetWindow(QWidget):
         if event.button() == Qt.LeftButton and self._care_sleeping and not self._dragging:
             self._drag_intent.release()
             self.wake_up()
+            if self._care_form_active and not self._care_panel_visible():
+                self._leave_care_form()
             event.accept()
             return
         if event.button() == Qt.LeftButton and self._dragging:
@@ -1260,6 +1267,10 @@ class PetWindow(QWidget):
             event.accept()
         elif event.button() == Qt.LeftButton:
             self._drag_intent.release()
+            if self._care_form_active and not self._care_panel_visible():
+                self._leave_care_form()
+                event.accept()
+                return
             self.controller.handle_click()
             event.accept()
 
@@ -1271,6 +1282,13 @@ class PetWindow(QWidget):
             if self._care_sleeping:
                 self._drag_intent.release()
                 self.wake_up()
+                if self._care_form_active and not self._care_panel_visible():
+                    self._leave_care_form()
+                event.accept()
+                return
+            if self._care_form_active and not self._care_panel_visible():
+                self._drag_intent.release()
+                self._leave_care_form()
                 event.accept()
                 return
             if self._care_action:
