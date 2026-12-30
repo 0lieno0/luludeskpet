@@ -46,8 +46,8 @@ class CharacterGalleryTests(unittest.TestCase):
     def test_entries_cover_every_character_gif_with_sheet_numbering(self):
         entries = load_character_entries(self.gifs_dir)
 
-        self.assertEqual(len(entries), 138)
-        self.assertEqual(len([p for p in self.gifs_dir.glob("*.gif")]), 138)
+        self.assertEqual(len(entries), 139)
+        self.assertEqual(len([p for p in self.gifs_dir.glob("*.gif")]), 139)
 
         by_file = {entry["file"]: entry for entry in entries}
         self.assertEqual(by_file["qq_lulu_12.gif"]["number"], 126)
@@ -55,8 +55,8 @@ class CharacterGalleryTests(unittest.TestCase):
         self.assertEqual(by_file["lulu_transparent_09.gif"]["number"], 111)
         self.assertEqual(by_file["640 - 2026-05-14T123937.674.gif"]["number"], 1)
         self.assertEqual(entries[0]["label"], "#1")
-        self.assertEqual(entries[-1]["label"], "#138")
-        self.assertEqual(sorted(entry["number"] for entry in entries), list(range(1, 139)))
+        self.assertEqual(entries[-1]["label"], "#139")
+        self.assertEqual(sorted(entry["number"] for entry in entries), list(range(1, 140)))
 
     def test_dialog_shows_all_characters_and_marks_current(self):
         entries = load_character_entries(self.gifs_dir)
@@ -67,7 +67,7 @@ class CharacterGalleryTests(unittest.TestCase):
                 for button in dialog.findChildren(QToolButton)
                 if button.property("characterFile")
             ]
-            self.assertEqual(len(buttons), 138)
+            self.assertEqual(len(buttons), 139)
 
             current = next(
                 button for button in buttons if button.property("characterFile") == "qq_lulu_12.gif"
@@ -161,7 +161,7 @@ class CharacterGalleryTests(unittest.TestCase):
 
                 try:
                     change_menu = submenu_by_text(window.context_menu(), "更换形象")
-                    self.assertIn("全部形象（138个）…", [action.text() for action in change_menu.actions()])
+                    self.assertIn("全部形象（139个）…", [action.text() for action in change_menu.actions()])
 
                     import lulu_pet.pet_window as pet_window_module
 
@@ -211,7 +211,7 @@ class CustomCharacterGalleryTests(unittest.TestCase):
             write_test_image(custom / "second.png", "#00AAFF")
             entries = load_character_entries(self.gifs_dir, custom)
 
-            self.assertEqual(len(entries), 140)
+            self.assertEqual(len(entries), 141)
             self.assertEqual([entry["label"] for entry in entries[-2:]], ["自定义1", "自定义2"])
             self.assertTrue(all(entry.get("custom") for entry in entries[-2:]))
             self.assertFalse(any(entry.get("custom") for entry in entries[:-2]))
@@ -228,9 +228,9 @@ class CustomCharacterGalleryTests(unittest.TestCase):
                 ]
                 self.assertEqual(len(add_buttons), 1)
                 self.assertEqual(add_buttons[0].text(), "添加自定义")
-                self.assertEqual(dialog._grid.count(), 141)
+                self.assertEqual(dialog._grid.count(), 142)
                 self.assertIs(dialog._grid.itemAt(dialog._grid.count() - 1).widget(), add_buttons[0])
-                self.assertIn("共 140 个", dialog._title.text())
+                self.assertIn("共 141 个", dialog._title.text())
             finally:
                 dialog.close()
 
@@ -247,12 +247,12 @@ class CustomCharacterGalleryTests(unittest.TestCase):
                 self.assertEqual(target, custom / "my_lulu.png")
                 self.assertTrue(target.is_file())
                 self.assertEqual(target.read_bytes(), source.read_bytes())
-                self.assertEqual(len(dialog._entries), 139)
+                self.assertEqual(len(dialog._entries), 140)
                 self.assertEqual(dialog._entries[-1]["label"], "自定义1")
                 self.assertTrue(dialog._entries[-1]["custom"])
                 self.assertEqual(dialog.selected_character, target)
                 self.assertEqual(chosen, [str(target)])
-                self.assertIn("共 139 个", dialog._title.text())
+                self.assertIn("共 140 个", dialog._title.text())
                 current = next(
                     button for button in dialog._buttons if button.property("characterFile") == "my_lulu.png"
                 )
@@ -263,12 +263,12 @@ class CustomCharacterGalleryTests(unittest.TestCase):
                 # 重复添加同名文件不覆盖，自动加序号
                 second = dialog.add_custom_character(source)
                 self.assertEqual(second, custom / "my_lulu_2.png")
-                self.assertEqual(len(dialog._entries), 140)
+                self.assertEqual(len(dialog._entries), 141)
 
                 # 与内置同名时自动改名，避免和内置形象混淆
                 third = dialog.add_custom_character(self.gifs_dir / "qq_lulu_12.gif")
                 self.assertEqual(third.name, "qq_lulu_12_2.gif")
-                self.assertEqual(len(dialog._entries), 141)
+                self.assertEqual(len(dialog._entries), 142)
 
                 add_buttons = [
                     button for button in dialog.findChildren(QToolButton) if button.property("galleryAdd")
@@ -292,7 +292,7 @@ class CustomCharacterGalleryTests(unittest.TestCase):
                     self.assertIsNone(dialog.add_custom_character(bad_ext))
                     self.assertIsNone(dialog.add_custom_character(broken))
                     self.assertEqual(warn.call_count, 2)
-                self.assertEqual(len(dialog._entries), 138)
+                self.assertEqual(len(dialog._entries), 139)
                 self.assertFalse(custom.exists())
             finally:
                 dialog.close()
@@ -315,7 +315,7 @@ class CustomCharacterGalleryTests(unittest.TestCase):
                 self.assertEqual([target.name for target in targets], ["wx_01.png", "wx_02.png", "wx_03.png"])
                 for target in targets:
                     self.assertTrue(target.is_file())
-                self.assertEqual(len(dialog._entries), 141)
+                self.assertEqual(len(dialog._entries), 142)
                 self.assertEqual(
                     [entry["label"] for entry in dialog._entries[-3:]],
                     ["自定义1", "自定义2", "自定义3"],
@@ -323,7 +323,7 @@ class CustomCharacterGalleryTests(unittest.TestCase):
                 # 批量导入只应用第一张，图库只刷新一次
                 self.assertEqual(dialog.selected_character, targets[0])
                 self.assertEqual(chosen, [str(targets[0])])
-                self.assertIn("共 141 个", dialog._title.text())
+                self.assertIn("共 142 个", dialog._title.text())
                 self.assertEqual(dialog._buttons[-1].property("characterFile"), "wx_03.png")
                 add_buttons = [
                     button for button in dialog.findChildren(QToolButton) if button.property("galleryAdd")
@@ -350,7 +350,7 @@ class CustomCharacterGalleryTests(unittest.TestCase):
                 self.assertEqual(warn.call_count, 1)
                 message = warn.call_args[0][2]
                 self.assertIn("2 个文件没能添加", message)
-                self.assertEqual(len(dialog._entries), 140)
+                self.assertEqual(len(dialog._entries), 141)
                 self.assertEqual([entry["file"] for entry in dialog._entries[-2:]], ["ok_1.png", "ok_2.png"])
             finally:
                 dialog.close()
@@ -369,7 +369,7 @@ class CustomCharacterGalleryTests(unittest.TestCase):
                 ) as picker:
                     dialog._on_add_clicked()
                 self.assertEqual(picker.call_count, 1)
-                self.assertEqual(len(dialog._entries), 140)
+                self.assertEqual(len(dialog._entries), 141)
                 self.assertEqual([entry["file"] for entry in dialog._entries[-2:]], ["a.png", "b.png"])
                 self.assertEqual(dialog.selected_character, custom / "a.png")
             finally:
@@ -467,7 +467,7 @@ class CustomCharacterGalleryTests(unittest.TestCase):
                     self.assertEqual(window.settings.character_file, "my_lulu.png")
                     self.assertEqual(window._character_assets["body"], custom / "my_lulu.png")
                     change_menu = submenu_by_text(window.context_menu(), "更换形象")
-                    self.assertIn("全部形象（139个）…", [action.text() for action in change_menu.actions()])
+                    self.assertIn("全部形象（140个）…", [action.text() for action in change_menu.actions()])
                 finally:
                     window.close()
 
@@ -991,7 +991,7 @@ class CustomCharacterGalleryTests(unittest.TestCase):
                 window = PetWindow(PetController(AssetManager(None)), default_settings())
                 try:
                     window.open_character_gallery()
-                    self.assertEqual(captured["count"], 139)
+                    self.assertEqual(captured["count"], 140)
                     self.assertFalse(captured["rotate_enabled"])
                     self.assertEqual(captured["rotate_seconds"], 10)
                     self.assertTrue(window.settings.favorite_rotate_enabled)
