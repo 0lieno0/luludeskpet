@@ -9,17 +9,22 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QPushButton,
     QScrollArea,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
 from .lan_dialogs import _LanDialogBase
 from .lan_protocol import (
+    DRAW_BRUSH_DEFAULT_WIDTH,
+    DRAW_BRUSH_MAX_WIDTH,
+    DRAW_BRUSH_MIN_WIDTH,
     DRAW_CANVAS_SIZE,
     DRAW_GUESS_COLORS,
     MAX_DRAW_WORD_LENGTH,
@@ -34,8 +39,18 @@ DRAW_PALETTE = (
     "#F5CF5B",  # 3 黄
     "#5BA8E0",  # 4 蓝
     "#7AC47F",  # 5 绿
-    "#FFFDF8",  # 6 橡皮（画纸底色）
+    "#F49AC1",  # 6 粉
+    "#9B7EDE",  # 7 紫
+    "#4FC3C0",  # 8 青
+    "#C68B59",  # 9 浅棕
+    "#8A8F98",  # 10 灰
+    "#355C9A",  # 11 深蓝
+    "#FFFDF8",  # 12 橡皮（画纸底色）
 )
+DRAW_ERASER_INDEX = len(DRAW_PALETTE) - 1
+DRAW_PALETTE_COLUMNS = 7
+# 画笔粗细档位：(按钮文字, 逻辑宽度)
+DRAW_BRUSH_WIDTHS = (("细", 3), ("中", DRAW_BRUSH_DEFAULT_WIDTH), ("粗", 10))
 DRAW_BOARD_SECONDS = 60
 MAX_GUESS_TRIES = 3
 REVEAL_TIMEOUT_MS = 15000
@@ -163,6 +178,7 @@ class DrawCanvas(QWidget):
         self.setStyleSheet("QWidget#drawCanvas { background: #FFFDF8; border: 1px solid #D8B487; border-radius: 8px; }")
         self.read_only = read_only
         self.color = 0
+        self.brush_width = DRAW_BRUSH_DEFAULT_WIDTH
         self.strokes: list[dict] = [dict(s, points=list(s["points"])) for s in (strokes or [])]
         self._drawing = False
 
@@ -188,7 +204,7 @@ class DrawCanvas(QWidget):
         if self.read_only or event.button() != Qt.LeftButton:
             return
         point = self._map_point(event.position())
-        self.strokes.append({"color": self.color, "points": [point]})
+        self.strokes.append({"color": self.color, "width": self.brush_width, "points": [point]})
         self._drawing = True
         self.update()
         event.accept()
@@ -217,13 +233,18 @@ class DrawCanvas(QWidget):
         painter.fillRect(self.rect(), QColor("#FFFDF8"))
         for stroke in self.strokes:
             color = stroke.get("color", 0)
-            if not isinstance(color, int) or not 0 <= color < DRAW_GUESS_COLORS:
+            if not isinstance(color, int) or isinstance(color, bool) or not 0 <= color < DRAW_GUESS_COLORS:
                 color = 0
-            pen = QPen(QColor(DRAW_PALETTE[color]), 4.2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+            width = stroke.get("width", DRAW_BRUSH_DEFAULT_WIDTH)
+            if not isinstance(width, int) or isinstance(width, bool) or not DRAW_BRUSH_MIN_WIDTH <= width <= DRAW_BRUSH_MAX_WIDTH:
+                width = DRAW_BRUSH_DEFAULT_WIDTH
+            pen_width = max(1.0, width * sx)
+            pen = QPen(QColor(DRAW_PALETTE[color]), pen_width, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
             painter.setPen(pen)
             points = [QPointF(x * sx, y * sy) for x, y in stroke.get("points", []) if isinstance(x, (int, float)) and isinstance(y, (int, float))]
             if len(points) == 1:
-                painter.drawEllipse(points[0], 2.2, 2.2)
+                painter.setBrush(QColor(DRAW_PALETTE[color]))
+                painter.drawEllipse(points[0], pen_width / 2, pen_width / 2)
             elif len(points) > 1:
                 painter.drawPolyline(QPolygonF(points))
         painter.end()
@@ -267,31 +288,53 @@ class DrawBoardDialog(_LanDialogBase):
         self.canvas = DrawCanvas(parent=self)
         self.body.addWidget(self.canvas)
 
-        palette_row = QHBoxLayout()
-        self.color_buttons: list[QPushButton] = []
-        for index, hex_color in enumerate(DRAW_PALETTE):
-            button = QPushButton("橡" if index == DRAW_GUESS_COLORS - 1 else "", self)
+        palette_grid = QGridLayout()
+        palette_grid.setHorizontalSpacing(6)
+        palette_grid.setVerticalSpacing(6)
+        self.color_buttons: list[QToolButton] = []
+        for index in range(len(DRAW_PALETTE)):
+            button = QToolButton(self)
+            button.setText("擦" if index == DRAW_ERASER_INDEX else "")
             button.setObjectName("drawColorButton")
             button.setFixedSize(28, 28)
             button.setCursor(Qt.PointingHandCursor)
-            button.setStyleSheet(
-                f"QPushButton#drawColorButton {{ background: {hex_color}; color: #5C3A27; "
-                "border: 2px solid #8F6346; border-radius: 14px; font-size: 11px; }"
-            )
             button.clicked.connect(lambda checked=False, i=index: self._select_color(i))
-            palette_row.addWidget(button)
+            palette_grid.addWidget(button, index // DRAW_PALETTE_COLUMNS, index % DRAW_PALETTE_COLUMNS)
             self.color_buttons.append(button)
+        palette_row = QHBoxLayout()
         palette_row.addStretch(1)
-        clear_button = QPushButton("清空", self)
-        clear_button.setObjectName("presetButton")
-        clear_button.clicked.connect(self.canvas.clear)
-        palette_row.addWidget(clear_button)
+        palette_row.addLayout(palette_grid)
+        palette_row.addStretch(1)
         self.body.addLayout(palette_row)
         self._select_color(0)
 
         self.tip_label = QLabel("", self)
         self.tip_label.setObjectName("hintLabel")
         self.body.addWidget(self.tip_label)
+
+        tool_row = QHBoxLayout()
+        tool_label = QLabel("画笔粗细", self)
+        tool_label.setObjectName("hintLabel")
+        tool_row.addWidget(tool_label)
+        self.width_buttons: list[QToolButton] = []
+        for label, width in DRAW_BRUSH_WIDTHS:
+            button = QToolButton(self)
+            button.setText(label)
+            button.setObjectName("drawWidthButton")
+            button.setProperty("brushWidth", width)
+            button.setFixedSize(44, 28)
+            button.setCursor(Qt.PointingHandCursor)
+            button.clicked.connect(lambda checked=False, w=width: self._select_width(w))
+            tool_row.addWidget(button)
+            self.width_buttons.append(button)
+        tool_row.addStretch(1)
+        self.clear_button = QPushButton("清空", self)
+        self.clear_button.setObjectName("presetButton")
+        self.clear_button.setCursor(Qt.PointingHandCursor)
+        self.clear_button.clicked.connect(self.canvas.clear)
+        tool_row.addWidget(self.clear_button)
+        self.body.addLayout(tool_row)
+        self._select_width(DRAW_BRUSH_DEFAULT_WIDTH)
 
         send_row = QHBoxLayout()
         self.swap_button = QPushButton("换一个词", self)
@@ -315,11 +358,26 @@ class DrawBoardDialog(_LanDialogBase):
     def _select_color(self, index: int) -> None:
         self.canvas.color = index
         for i, button in enumerate(self.color_buttons):
+            eraser = i == DRAW_ERASER_INDEX
             button.setStyleSheet(
-                f"QPushButton#drawColorButton {{ background: {DRAW_PALETTE[i]}; "
-                f"color: {'#5C3A27' if i == DRAW_GUESS_COLORS - 1 else '#FFF8E8'}; "
+                f"QToolButton#drawColorButton {{ background: {DRAW_PALETTE[i]}; "
+                f"color: {'#5C3A27' if eraser else '#FFF8E8'}; "
                 f"border: {'3px solid #3B271C' if i == index else '2px solid #8F6346'}; "
-                "border-radius: 14px; font-size: 11px; }"
+                "border-radius: 14px; font-size: 11px; padding: 0; }"
+            )
+
+    def _select_width(self, width: int) -> None:
+        """切换画笔粗细档位，当前档位用深棕底高亮。"""
+        self.canvas.brush_width = width
+        for button in self.width_buttons:
+            selected = button.property("brushWidth") == width
+            button.setStyleSheet(
+                "QToolButton#drawWidthButton { "
+                f"background: {'#7B4D32' if selected else '#FFEBC7'}; "
+                f"color: {'#FFF8E8' if selected else '#5C3A27'}; "
+                f"border: 1px solid {'#5D3825' if selected else '#D8B487'}; "
+                "border-radius: 8px; font-size: 12px; padding: 0; "
+                f"font-weight: {'700' if selected else '400'}; }}"
             )
 
     def _swap_words(self) -> None:

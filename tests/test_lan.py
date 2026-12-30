@@ -29,6 +29,9 @@ from lulu_pet.lan_controller import (
 import lulu_pet.lan_controller as lan_controller_module
 from lulu_pet.lan_dialogs import LanConsentDialog, LanMessageDialog, LanMoodDialog, LanNameDialog
 from lulu_pet.draw_guess import (
+    DRAW_BRUSH_WIDTHS,
+    DRAW_ERASER_INDEX,
+    DRAW_PALETTE,
     DRAW_WORD_BANK,
     DrawBoardDialog,
     DrawCanvas,
@@ -52,6 +55,8 @@ from lulu_pet.lan_protocol import (
     LAN_PRANKS,
     LAN_PROTOCOL_VERSION,
     LAN_TREATS,
+    DRAW_BRUSH_DEFAULT_WIDTH,
+    DRAW_GUESS_COLORS,
     MAX_DATAGRAM_BYTES,
     MAX_CHARACTER_TRANSFER_BYTES,
     MAX_LINE_BYTES,
@@ -1804,9 +1809,44 @@ class DrawGuessTests(unittest.TestCase):
         self.assertIsNotNone(decode_draw_payload(limited))
         self.assertGreater(len(decode_draw_payload(limited)["strokes"]), 0)
         # 非法载荷
-        for bad in ("", "奶茶|咖啡/奶茶", "奶茶|咖啡/奶茶/蛋糕|xx;1,2", "奶茶|咖啡/咖啡/蛋糕|", "奶茶|咖啡/奶茶/蛋糕|c9;1,2", "奶茶|咖啡/奶茶/蛋糕|c0;999,1", "||", "|咖啡/奶茶/蛋糕|", "小猫|咖啡/奶茶/", "小猫|咖啡/奶茶"):
+        for bad in (
+            "",
+            "奶茶|咖啡/奶茶",
+            "奶茶|咖啡/奶茶/蛋糕|xx;1,2",
+            "奶茶|咖啡/咖啡/蛋糕|",
+            "奶茶|咖啡/奶茶/蛋糕|c13;1,2",
+            "奶茶|咖啡/奶茶/蛋糕|c99;1,2",
+            "奶茶|咖啡/奶茶/蛋糕|c0w1;1,2",
+            "奶茶|咖啡/奶茶/蛋糕|c0w13;1,2",
+            "奶茶|咖啡/奶茶/蛋糕|c0w;1,2",
+            "奶茶|咖啡/奶茶/蛋糕|c0;999,1",
+            "||",
+            "|咖啡/奶茶/蛋糕|",
+            "小猫|咖啡/奶茶/",
+            "小猫|咖啡/奶茶",
+        ):
             self.assertIsNone(decode_draw_payload(bad))
         self.assertIsNone(parse_request(build_request(new_request_id(), "a" * 32, "小明", "draw_guess", "bad")))
+
+        # 新增颜色（0–11）与画笔粗细（默认粗细沿用旧格式，非默认带 w 后缀）
+        self.assertEqual(DRAW_GUESS_COLORS, len(DRAW_PALETTE))
+        self.assertEqual(len(DRAW_PALETTE), 13)
+        self.assertEqual(DRAW_ERASER_INDEX, 12)
+        wide = encode_draw_payload("小猫", [], [{"color": 11, "width": 10, "points": [(10, 20), (30, 40)]}])
+        self.assertEqual(wide, "小猫||c11w10;10,20,30,40|")
+        self.assertEqual(
+            decode_draw_payload(wide)["strokes"],
+            [{"color": 11, "width": 10, "points": [(10, 20), (30, 40)]}],
+        )
+        default_width = encode_draw_payload("小猫", [], [{"color": 7, "width": DRAW_BRUSH_DEFAULT_WIDTH, "points": [(1, 2)]}])
+        self.assertEqual(default_width, "小猫||c7;1,2|")
+        # 旧格式（无 w）解码后不额外写入 width 字段，保证旧画作数据完全一致
+        self.assertEqual(decode_draw_payload(default_width)["strokes"], [{"color": 7, "points": [(1, 2)]}])
+        self.assertEqual(decode_draw_payload("小猫||c12;1,2|")["strokes"], [{"color": 12, "points": [(1, 2)]}])
+        # 非法粗细回退为默认粗细，不丢笔迹
+        fallback = encode_draw_payload("小猫", [], [{"color": 1, "width": 99, "points": [(5, 6)]}])
+        self.assertEqual(fallback, "小猫||c1;5,6|")
+        self.assertEqual(decode_draw_payload(fallback)["strokes"], [{"color": 1, "points": [(5, 6)]}])
 
         # 自定义出题：不带选项，由接收方输入答案
         custom = encode_draw_payload("小猫", [], strokes)
@@ -1853,6 +1893,11 @@ class DrawGuessTests(unittest.TestCase):
             send(QEvent.MouseButtonRelease, (60, 90), Qt.LeftButton, Qt.NoButton)
             self.assertEqual(len(canvas.strokes), 1)
             self.assertEqual(canvas.strokes[0]["color"], 0)
+            self.assertEqual(canvas.strokes[0]["width"], DRAW_BRUSH_DEFAULT_WIDTH)
+            canvas.brush_width = 10
+            send(QEvent.MouseButtonPress, (100, 120), Qt.LeftButton, Qt.LeftButton)
+            send(QEvent.MouseButtonRelease, (100, 120), Qt.LeftButton, Qt.NoButton)
+            self.assertEqual(canvas.strokes[1]["width"], 10)
             self.assertGreaterEqual(len(canvas.strokes[0]["points"]), 2)
             self.assertFalse(canvas.is_empty)
             canvas.grab()
@@ -1887,8 +1932,10 @@ class DrawGuessTests(unittest.TestCase):
             decoded = decode_draw_payload(dialog.payload())
             self.assertEqual(decoded["answer"], "奶茶")
             self.assertEqual(decoded["strokes"], dialog.canvas.strokes)
-            dialog._select_color(6)
-            self.assertEqual(dialog.canvas.color, 6)
+            dialog._select_color(DRAW_ERASER_INDEX)
+            self.assertEqual(dialog.canvas.color, DRAW_ERASER_INDEX)
+            dialog._select_color(11)
+            self.assertEqual(dialog.canvas.color, 11)
             for _ in range(12):
                 dialog._swap_words()
                 if dialog.answer != "奶茶":
@@ -1897,6 +1944,50 @@ class DrawGuessTests(unittest.TestCase):
             self.assertTrue(dialog.canvas.is_empty)
             dialog._tick()
             self.assertEqual(dialog.timer_label.text(), "剩余 59 秒")
+        finally:
+            dialog._timer.stop()
+            dialog.close()
+
+    def test_draw_board_palette_colors_brush_width_and_layout(self):
+        dialog = DrawBoardDialog("奶茶", ["咖啡", "奶茶", "蛋糕"])
+        dialog.show()
+        QApplication.processEvents()
+        try:
+            # 12 种颜色 + 橡皮：13 个色块全部 28×28，同行不重叠、不超出窗口
+            self.assertEqual(len(dialog.color_buttons), 13)
+            rects = [button.geometry() for button in dialog.color_buttons]
+            for rect in rects:
+                self.assertEqual((rect.width(), rect.height()), (28, 28))
+                self.assertGreaterEqual(rect.left(), 0)
+                self.assertLessEqual(rect.right(), dialog.width())
+            for i, first in enumerate(rects):
+                for second in rects[i + 1:]:
+                    self.assertFalse(first.intersects(second), f"{first} 与 {second} 重叠")
+            # 「清空」按钮不再被挤压：宽度足够显示文字，且整行控件互不重叠
+            self.assertGreaterEqual(dialog.clear_button.width(), 40)
+            self.assertTrue(dialog.clear_button.isVisible())
+            for button in dialog.width_buttons:
+                self.assertTrue(button.isVisible())
+                self.assertGreaterEqual(button.width(), 40)
+                self.assertFalse(button.geometry().intersects(dialog.clear_button.geometry()))
+            # 画笔粗细默认「中」= 协议默认粗细，点「细」「粗」切换并写入笔迹
+            self.assertEqual(dialog.canvas.brush_width, DRAW_BRUSH_DEFAULT_WIDTH)
+            self.assertEqual([width for _label, width in DRAW_BRUSH_WIDTHS], [3, DRAW_BRUSH_DEFAULT_WIDTH, 10])
+            width_by_label = {button.text(): button for button in dialog.width_buttons}
+            self.assertEqual(set(width_by_label), {"细", "中", "粗"})
+            width_by_label["粗"].click()
+            self.assertEqual(dialog.canvas.brush_width, 10)
+            width_by_label["细"].click()
+            self.assertEqual(dialog.canvas.brush_width, 3)
+            dialog.canvas.strokes = [{"color": 8, "width": 10, "points": [(20, 20), (80, 80)]}]
+            decoded = decode_draw_payload(dialog.payload())
+            self.assertEqual(decoded["strokes"], [{"color": 8, "width": 10, "points": [(20, 20), (80, 80)]}])
+            # 橡皮是最后一个色块，白色底写「擦」
+            eraser_button = dialog.color_buttons[DRAW_ERASER_INDEX]
+            self.assertEqual(eraser_button.text(), "擦")
+            eraser_button.click()
+            self.assertEqual(dialog.canvas.color, DRAW_ERASER_INDEX)
+            dialog._timer.stop()
         finally:
             dialog._timer.stop()
             dialog.close()

@@ -26,7 +26,10 @@ MAX_DRAW_WORD_LENGTH = 12
 MAX_DRAW_STROKES = 60
 MAX_DRAW_POINTS_PER_STROKE = 36
 DRAW_CANVAS_SIZE = 256
-DRAW_GUESS_COLORS = 7
+DRAW_GUESS_COLORS = 13  # 12 种颜色（0–11）+ 橡皮（12）
+DRAW_BRUSH_MIN_WIDTH = 2
+DRAW_BRUSH_DEFAULT_WIDTH = 6
+DRAW_BRUSH_MAX_WIDTH = 12
 MAX_CHARACTER_TRANSFER_BYTES = 25 * 1024 * 1024
 PROMPT_RATE_LIMIT = 4
 PROMPT_RATE_WINDOW_SECONDS = 30.0
@@ -198,6 +201,14 @@ def encode_draw_payload(answer: str, options: list[str], strokes: list[dict]) ->
         color = stroke.get("color", 0)
         if not isinstance(color, int) or isinstance(color, bool) or not 0 <= color < DRAW_GUESS_COLORS:
             continue
+        width = stroke.get("width", DRAW_BRUSH_DEFAULT_WIDTH)
+        if (
+            not isinstance(width, int)
+            or isinstance(width, bool)
+            or not DRAW_BRUSH_MIN_WIDTH <= width <= DRAW_BRUSH_MAX_WIDTH
+        ):
+            width = DRAW_BRUSH_DEFAULT_WIDTH
+        prefix = f"c{color}" if width == DRAW_BRUSH_DEFAULT_WIDTH else f"c{color}w{width}"
         coords: list[str] = []
         for point in stroke.get("points", [])[:MAX_DRAW_POINTS_PER_STROKE]:
             if not (isinstance(point, (tuple, list)) and len(point) == 2):
@@ -210,7 +221,7 @@ def encode_draw_payload(answer: str, options: list[str], strokes: list[dict]) ->
                 coords.extend((str(x), str(y)))
         if not coords:
             continue
-        segment = f"c{color};{','.join(coords)}|"
+        segment = f"{prefix};{','.join(coords)}|"
         if len((out + segment).encode("utf-8")) > MAX_DRAW_GUESS_LENGTH:
             break
         out += segment
@@ -245,8 +256,17 @@ def decode_draw_payload(value: Any) -> dict[str, Any] | None:
         if ";" not in segment:
             return None
         color_text, points_text = segment.split(";", 1)
-        if not re.fullmatch(r"c[0-6]", color_text):
+        match = re.fullmatch(r"c(\d{1,2})(?:w(\d{1,2}))?", color_text)
+        if not match:
             return None
+        color = int(match.group(1))
+        if not 0 <= color < DRAW_GUESS_COLORS:
+            return None
+        width_text = match.group(2)
+        if width_text is not None:
+            width = int(width_text)
+            if not DRAW_BRUSH_MIN_WIDTH <= width <= DRAW_BRUSH_MAX_WIDTH:
+                return None
         coords = points_text.split(",")
         if len(coords) % 2 or len(coords) // 2 > MAX_DRAW_POINTS_PER_STROKE:
             return None
@@ -259,7 +279,11 @@ def decode_draw_payload(value: Any) -> dict[str, Any] | None:
                 return None
             points.append((x, y))
         if points:
-            strokes.append({"color": int(color_text[1:]), "points": points})
+            stroke: dict[str, Any] = {"color": color, "points": points}
+            # 默认粗细沿用旧格式，不写 width 字段，保证老画作数据完全一致
+            if width_text is not None:
+                stroke["width"] = int(width_text)
+            strokes.append(stroke)
     if len(strokes) > MAX_DRAW_STROKES:
         return None
     return {"answer": answer, "options": options, "strokes": strokes}
