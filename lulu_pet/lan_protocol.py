@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import uuid
 from typing import Any
@@ -17,14 +18,17 @@ LAN_MAGIC = "lulu-lan-pet"
 LAN_PROTOCOL_VERSION = 1
 DEFAULT_DISCOVERY_PORT = 45811
 MAX_DATAGRAM_BYTES = 2048
-MAX_LINE_BYTES = 4096
+# 整行 JSON 上限；你画我猜的矢量画作可达 MAX_DRAW_GUESS_LENGTH 字节，整行需留足余量。
+MAX_LINE_BYTES = 16384
 MAX_NAME_LENGTH = 16
 MAX_MOOD_LENGTH = 12
 MAX_MESSAGE_LENGTH = 60
-MAX_DRAW_GUESS_LENGTH = 1800
+MAX_DRAW_GUESS_LENGTH = 12000
 MAX_DRAW_WORD_LENGTH = 12
-MAX_DRAW_STROKES = 60
-MAX_DRAW_POINTS_PER_STROKE = 36
+MAX_DRAW_STROKES = 300
+MAX_DRAW_POINTS_PER_STROKE = 512
+# 画作超长时逐档增大容差做折线简化（0 表示不简化、原样保留）；只简化形状，不丢笔画、不截尾。
+DRAW_SIMPLIFY_TOLERANCES = (0.0, 0.5, 0.8, 1.2, 1.8, 2.5, 3.5, 5.0, 7.0, 10.0, 14.0, 20.0, 28.0, 40.0, 64.0, 96.0, 128.0)
 DRAW_CANVAS_SIZE = 256
 DRAW_GUESS_COLORS = 13  # 12 种颜色（0–11）+ 橡皮（12）
 DRAW_BRUSH_MIN_WIDTH = 2
@@ -183,8 +187,87 @@ def clean_draw_guess_text(value: Any) -> str:
     return text.encode("utf-8")[:MAX_DRAW_GUESS_LENGTH].decode("utf-8", "ignore").strip()
 
 
+def _clean_stroke_points(stroke: dict) -> list[tuple[int, int]]:
+    """把一笔的点位收敛成 0..DRAW_CANVAS_SIZE 的整数点，去掉非法点和紧挨着的重复点。"""
+    points: list[tuple[int, int]] = []
+    for point in stroke.get("points", []) or []:
+        if not (isinstance(point, (tuple, list)) and len(point) == 2):
+            continue
+        try:
+            x, y = int(point[0]), int(point[1])
+        except (TypeError, ValueError):
+            continue
+        if 0 <= x <= DRAW_CANVAS_SIZE and 0 <= y <= DRAW_CANVAS_SIZE:
+            if not points or points[-1] != (x, y):
+                points.append((x, y))
+    return points
+
+
+def _rdp(points: list[tuple[int, int]], epsilon: float) -> list[tuple[int, int]]:
+    """Ramer–Douglas–Peucker 折线简化（迭代实现，首尾点一定保留）。"""
+    if len(points) < 3 or epsilon <= 0:
+        return list(points)
+    keep = [False] * len(points)
+    keep[0] = keep[-1] = True
+    stack = [(0, len(points) - 1)]
+    while stack:
+        start, end = stack.pop()
+        if end <= start + 1:
+            continue
+        x1, y1 = points[start]
+        x2, y2 = points[end]
+        dx, dy = x2 - x1, y2 - y1
+        seg_len_sq = dx * dx + dy * dy
+        seg_len = math.sqrt(seg_len_sq)
+        max_dist = -1.0
+        index = -1
+        for i in range(start + 1, end):
+            px, py = points[i]
+            if seg_len_sq == 0:
+                dist = math.hypot(px - x1, py - y1)
+            else:
+                dist = abs(dy * px - dx * py + x2 * y1 - y2 * x1) / seg_len
+            if dist > max_dist:
+                max_dist = dist
+                index = i
+        if max_dist > epsilon and index != -1:
+            keep[index] = True
+            stack.append((start, index))
+            stack.append((index, end))
+    return [point for point, kept in zip(points, keep) if kept]
+
+
+def _simplify_stroke_points(points: list[tuple[int, int]], tolerance: float, max_points: int) -> list[tuple[int, int]]:
+    """按容差简化一笔；容差为 0 且点数没超限时原样返回。"""
+    if len(points) <= 2:
+        return list(points)
+    simplified = list(points) if tolerance <= 0 else _rdp(points, tolerance)
+    limit = tolerance
+    while len(simplified) > max_points:
+        limit = max(limit * 2, 1.0)
+        simplified = _rdp(points, limit)
+    return simplified
+
+
+def _stroke_prefix(color: int, width: int) -> str:
+    return f"c{color}" if width == DRAW_BRUSH_DEFAULT_WIDTH else f"c{color}w{width}"
+
+
+def _encode_stroke_segments(prepared: list[tuple[int, int, list[tuple[int, int]]]], tolerance: float) -> str:
+    segments: list[str] = []
+    for color, width, points in prepared:
+        simplified = _simplify_stroke_points(points, tolerance, MAX_DRAW_POINTS_PER_STROKE)
+        coords = ",".join(f"{x},{y}" for x, y in simplified)
+        segments.append(f"{_stroke_prefix(color, width)};{coords}|")
+    return "".join(segments)
+
+
 def encode_draw_payload(answer: str, options: list[str], strokes: list[dict]) -> str:
-    """把谜底、3 个选项（或空列表表示自定义出题的输入作答）与矢量笔迹编码为紧凑文本；过长时丢弃后续笔画。"""
+    """把谜底、3 个选项（或空列表表示自定义出题的输入作答）与矢量笔迹编码为紧凑文本。
+
+    画作超出 MAX_DRAW_GUESS_LENGTH 时不会截断或丢弃笔画：先逐档提高折线简化容差（RDP）
+    压缩点数，尽量保住整幅画的形状与每一笔；容差为 0 且大小未超限时原样编码。
+    """
     word = clean_draw_word(answer)
     opts: list[str] = []
     if options:
@@ -196,8 +279,12 @@ def encode_draw_payload(answer: str, options: list[str], strokes: list[dict]) ->
             return ""
     elif not word:
         return ""
-    out = f"{word}|{'/'.join(opts)}|"
-    for stroke in strokes[:MAX_DRAW_STROKES]:
+    header = f"{word}|{'/'.join(opts)}|"
+
+    prepared: list[tuple[int, int, list[tuple[int, int]]]] = []
+    for stroke in list(strokes)[:MAX_DRAW_STROKES]:
+        if not isinstance(stroke, dict):
+            continue
         color = stroke.get("color", 0)
         if not isinstance(color, int) or isinstance(color, bool) or not 0 <= color < DRAW_GUESS_COLORS:
             continue
@@ -208,24 +295,20 @@ def encode_draw_payload(answer: str, options: list[str], strokes: list[dict]) ->
             or not DRAW_BRUSH_MIN_WIDTH <= width <= DRAW_BRUSH_MAX_WIDTH
         ):
             width = DRAW_BRUSH_DEFAULT_WIDTH
-        prefix = f"c{color}" if width == DRAW_BRUSH_DEFAULT_WIDTH else f"c{color}w{width}"
-        coords: list[str] = []
-        for point in stroke.get("points", [])[:MAX_DRAW_POINTS_PER_STROKE]:
-            if not (isinstance(point, (tuple, list)) and len(point) == 2):
-                continue
-            try:
-                x, y = int(point[0]), int(point[1])
-            except (TypeError, ValueError):
-                continue
-            if 0 <= x <= DRAW_CANVAS_SIZE and 0 <= y <= DRAW_CANVAS_SIZE:
-                coords.extend((str(x), str(y)))
-        if not coords:
-            continue
-        segment = f"{prefix};{','.join(coords)}|"
-        if len((out + segment).encode("utf-8")) > MAX_DRAW_GUESS_LENGTH:
-            break
-        out += segment
-    return out
+        points = _clean_stroke_points(stroke)
+        if points:
+            prepared.append((color, width, points))
+    if not prepared:
+        return header
+
+    budget = MAX_DRAW_GUESS_LENGTH
+    for tolerance in DRAW_SIMPLIFY_TOLERANCES:
+        candidate = header + _encode_stroke_segments(prepared, tolerance)
+        if len(candidate.encode("utf-8")) <= budget:
+            return candidate
+    # 极端兜底：每笔只保留首尾两点（笔画数量与顺序仍完整，正常画作走不到这里）
+    endpoints = [(color, width, [points[0]] if len(points) == 1 else [points[0], points[-1]]) for color, width, points in prepared]
+    return header + _encode_stroke_segments(endpoints, 0.0)
 
 
 def decode_draw_payload(value: Any) -> dict[str, Any] | None:
@@ -316,7 +399,7 @@ def _action_text(action: str, value: Any) -> str:
 
 
 def clean_request_text(action: str, value: Any) -> str:
-    """按动作选择请求 text 的清洗规则（普通消息最多 60 字，画作可达 1800 字节）。"""
+    """按动作选择请求 text 的清洗规则（普通消息最多 60 字，画作可达 MAX_DRAW_GUESS_LENGTH 字节）。"""
     if action == "draw_guess":
         return clean_draw_guess_text(value)
     return clean_text(value)

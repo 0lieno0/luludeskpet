@@ -1800,7 +1800,7 @@ class DrawGuessTests(unittest.TestCase):
         self.assertEqual(parsed["text"], payload)
         self.assertEqual(clean_request_text("draw_guess", payload), payload)
         self.assertEqual(clean_request_text("poke", "x" * 5000), "x" * 60)
-        self.assertEqual(clean_request_text("draw_guess", "x" * 5000), "x" * MAX_DRAW_GUESS_LENGTH)
+        self.assertEqual(clean_request_text("draw_guess", "x" * (MAX_DRAW_GUESS_LENGTH + 500)), "x" * MAX_DRAW_GUESS_LENGTH)
 
         # 超长笔迹自动截断，不影响解码
         huge = [{"color": 2, "points": [(i % 256, (i // 256) % 256) for i in range(500)]} for _ in range(30)]
@@ -1862,6 +1862,49 @@ class DrawGuessTests(unittest.TestCase):
         # 自定义出题也可以不带任何笔迹（空画布），但不能没有谜底
         self.assertEqual(decode_draw_payload("水豚||")["options"], [])
         self.assertIsNone(decode_draw_payload("||"))
+
+    def test_draw_payload_keeps_long_strokes_many_strokes_and_shape(self):
+        # 1) 一条长笔画（鼠标一路拖出来的几百个点）不再被截成前 36 个点，原样完整送达
+        import math
+
+        long_points = [(128 + int(90 * math.cos(i / 40)), 128 + int(90 * math.sin(i / 40))) for i in range(240)]
+        payload = encode_draw_payload("小猫", [], [{"color": 4, "width": 10, "points": long_points}])
+        decoded = decode_draw_payload(payload)
+        self.assertEqual(len(decoded["strokes"]), 1)
+        self.assertEqual(decoded["strokes"][0]["points"], long_points)
+        self.assertLess(len(encode_line(payload)), MAX_LINE_BYTES)
+
+        # 2) 超过旧上限 60 笔的画作也全部保留，不丢后面的笔画
+        many = [{"color": i % 12, "points": [(i * 2, 20), (i * 2 + 1, 40), (i * 2 + 2, 60)]} for i in range(120)]
+        many_payload = encode_draw_payload("水豚", [], many)
+        many_decoded = decode_draw_payload(many_payload)
+        self.assertEqual(len(many_decoded["strokes"]), 120)
+        self.assertEqual(many_decoded["strokes"][0]["points"], many[0]["points"])
+        self.assertEqual(many_decoded["strokes"][-1]["points"], many[-1]["points"])
+        self.assertLess(len(encode_line(many_payload)), MAX_LINE_BYTES)
+
+        # 3) 极复杂画作超预算时用折线简化压缩：每一笔都在、首尾点不丢、总长不超限
+        detailed = [
+            {"color": i % 12, "width": 10, "points": [(x, (i * 7 + x * 3) % 256) for x in range(0, 256, 2)]}
+            for i in range(40)
+        ]
+        packed = encode_draw_payload("奶茶", ["咖啡", "奶茶", "蛋糕"], detailed)
+        self.assertLessEqual(len(packed.encode("utf-8")), MAX_DRAW_GUESS_LENGTH)
+        self.assertLess(len(encode_line(packed)), MAX_LINE_BYTES)
+        packed_decoded = decode_draw_payload(packed)
+        self.assertIsNotNone(packed_decoded)
+        self.assertEqual(len(packed_decoded["strokes"]), len(detailed))
+        for original, restored in zip(detailed, packed_decoded["strokes"]):
+            self.assertEqual(restored["color"], original["color"])
+            self.assertEqual(restored["width"], original["width"])
+            self.assertGreaterEqual(len(restored["points"]), 2)
+            self.assertEqual(restored["points"][0], original["points"][0])
+            self.assertEqual(restored["points"][-1], original["points"][-1])
+            self.assertLessEqual(len(restored["points"]), len(original["points"]))
+
+        # 4) 文字/选项字段不受简化影响
+        self.assertEqual(packed_decoded["answer"], "奶茶")
+        self.assertEqual(packed_decoded["options"], ["咖啡", "奶茶", "蛋糕"])
 
     def test_draw_word_bank_has_100_unique_groups(self):
         self.assertEqual(len(DRAW_WORD_BANK), 100)
