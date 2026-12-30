@@ -36,7 +36,7 @@ DRAW_PALETTE = (
     "#7AC47F",  # 5 绿
     "#FFFDF8",  # 6 橡皮（画纸底色）
 )
-DRAW_BOARD_SECONDS = 30
+DRAW_BOARD_SECONDS = 60
 MAX_GUESS_TRIES = 3
 REVEAL_TIMEOUT_MS = 15000
 
@@ -230,10 +230,10 @@ class DrawCanvas(QWidget):
 
 
 class DrawBoardDialog(_LanDialogBase):
-    """发起方画板：系统随机出题或自己出题，6 色画笔 + 橡皮、清空、30 秒倒计时后自动发送。
+    """发起方画板：系统随机出题或自己出题，6 色画笔 + 橡皮、清空、60 秒倒计时后自动发送。
 
-    - mode == "choice"：系统随机给 3 个选项，对方点选作答；
-    - mode == "custom"：自己输入谜底，对方输入答案作答。
+    - mode == "choice"：系统随机给 3 个选项，60 秒倒计时，超时自动发送；
+    - mode == "custom"：自己输入谜底，不限时间，画完手动发送，对方输入答案作答。
     """
 
     def __init__(self, answer: str, options: list[str], parent=None):
@@ -331,9 +331,11 @@ class DrawBoardDialog(_LanDialogBase):
         self.tip_label.setText("")
 
     def _toggle_custom(self) -> None:
-        """在「系统随机出题」与「自己出题」之间切换。"""
+        """在「系统随机出题」与「自己出题」之间切换；自己出题不限时间。"""
         if self.mode == "choice":
             self.mode = "custom"
+            self._timer.stop()
+            self.timer_label.setText("不限时")
             self.word_label.setVisible(False)
             self.word_input.setVisible(True)
             self.word_input.setFocus()
@@ -343,6 +345,9 @@ class DrawBoardDialog(_LanDialogBase):
             self.tip_label.setText("")
         else:
             self.mode = "choice"
+            self._remaining = DRAW_BOARD_SECONDS
+            self.timer_label.setText(f"剩余 {self._remaining} 秒")
+            self._timer.start(1000)
             self.word_input.setVisible(False)
             self.word_label.setVisible(True)
             self.swap_button.setEnabled(True)
@@ -362,12 +367,11 @@ class DrawBoardDialog(_LanDialogBase):
         self.accept()
 
     def _tick(self) -> None:
+        if self.mode == "custom":
+            return
         self._remaining = max(0, self._remaining - 1)
         self.timer_label.setText(f"剩余 {self._remaining} 秒")
         if self._remaining <= 0:
-            if self.mode == "custom" and not clean_draw_word(self.word_input.text()):
-                self.tip_label.setText("时间到啦，先填写谜底再发出去～")
-                return
             self._expired = True
             self._on_send()
 

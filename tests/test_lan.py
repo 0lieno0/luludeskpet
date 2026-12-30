@@ -1882,7 +1882,7 @@ class DrawGuessTests(unittest.TestCase):
         dialog = DrawBoardDialog("奶茶", ["咖啡", "奶茶", "蛋糕"])
         try:
             self.assertEqual(dialog.word_label.text(), "你要画：奶茶")
-            self.assertEqual(dialog.timer_label.text(), "剩余 30 秒")
+            self.assertEqual(dialog.timer_label.text(), "剩余 60 秒")
             dialog.canvas.strokes = [{"color": 2, "points": [(10, 10), (80, 80)]}]
             decoded = decode_draw_payload(dialog.payload())
             self.assertEqual(decoded["answer"], "奶茶")
@@ -1896,7 +1896,7 @@ class DrawGuessTests(unittest.TestCase):
             self.assertNotEqual(dialog.word_label.text(), "你要画：奶茶")
             self.assertTrue(dialog.canvas.is_empty)
             dialog._tick()
-            self.assertEqual(dialog.timer_label.text(), "剩余 29 秒")
+            self.assertEqual(dialog.timer_label.text(), "剩余 59 秒")
         finally:
             dialog._timer.stop()
             dialog.close()
@@ -1910,6 +1910,9 @@ class DrawGuessTests(unittest.TestCase):
             self.assertEqual(dialog.mode, "custom")
             self.assertEqual(dialog.mode_button.text(), "随机出题")
             self.assertFalse(dialog.swap_button.isEnabled())
+            # 自己出题不限时间：计时器停掉，标签显示不限时
+            self.assertFalse(dialog._timer.isActive())
+            self.assertEqual(dialog.timer_label.text(), "不限时")
             self.assertTrue(dialog.canvas.is_empty)
             # 没填谜底不能发送
             dialog._on_send()
@@ -1926,24 +1929,26 @@ class DrawGuessTests(unittest.TestCase):
             self.assertEqual(decoded["options"], [])
             self.assertEqual(decoded["strokes"], dialog.canvas.strokes)
             self.assertIsNotNone(parse_request(build_request(new_request_id(), "a" * 32, "小明", "draw_guess", payload)))
-            # 切回随机出题：重新抽词并清空画板
+            # 切回随机出题：重新抽词并清空画板，60 秒倒计时恢复
             dialog._toggle_custom()
             self.assertEqual(dialog.mode, "choice")
             self.assertEqual(dialog.mode_button.text(), "自己出题")
             self.assertTrue(dialog.swap_button.isEnabled())
             self.assertTrue(dialog.canvas.is_empty)
+            self.assertTrue(dialog._timer.isActive())
+            self.assertEqual(dialog.timer_label.text(), "剩余 60 秒")
         finally:
             dialog._timer.stop()
             dialog.close()
 
-        # 自己出题但超时没填谜底：不自动发送，提示补填
+        # 自己出题不限时：即使剩余秒数归零，计时回调也不会自动发送
         timeout_dialog = DrawBoardDialog("奶茶", ["咖啡", "奶茶", "蛋糕"])
         try:
             timeout_dialog._toggle_custom()
-            timeout_dialog._remaining = 1
+            timeout_dialog._remaining = 0
             timeout_dialog._tick()
             self.assertNotEqual(timeout_dialog.result(), QDialog.DialogCode.Accepted)
-            self.assertIn("时间到", timeout_dialog.tip_label.text())
+            self.assertEqual(timeout_dialog.timer_label.text(), "不限时")
         finally:
             timeout_dialog._timer.stop()
             timeout_dialog.close()
