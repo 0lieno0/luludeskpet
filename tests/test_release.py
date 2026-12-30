@@ -37,6 +37,7 @@ def make_fake_project(base: Path, project_version: str = "1.25", dist_version: s
     (config_dir / "character_favorites.json").write_text("[]", encoding="utf-8")
     (config_dir / "lan.json").write_text("{}", encoding="utf-8")
     (config_dir / "focus_records.json").write_text("{}", encoding="utf-8")
+    (config_dir / "care_state.json").write_text("{}", encoding="utf-8")
     (config_dir / "keep.txt").write_text("keep", encoding="utf-8")
     (dist_app / "_internal" / "assets").mkdir(parents=True)
     (dist_app / "_internal" / "assets" / "a.gif").write_bytes(b"gifdata")
@@ -81,6 +82,7 @@ class ReleaseScriptTests(unittest.TestCase):
                 "character_favorites.json",
                 "lan.json",
                 "focus_records.json",
+                "care_state.json",
             ):
                 self.assertFalse((config_dir / name).exists(), name)
             self.assertTrue((config_dir / "keep.txt").is_file())

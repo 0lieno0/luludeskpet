@@ -49,6 +49,8 @@ _PERSONAL_CONFIG_PATTERNS = (
     "settings.json",
     "settings.json.tmp",
     "settings.example.json",
+    "care_state.json",
+    "care_state.json.tmp",
 )
 _PERSONAL_CONFIG_DIRS = ("characters",)
 

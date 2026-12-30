@@ -20,3 +20,5 @@ config/characters/
 # 本机个人设置（源码运行时写入），不进版本库、不打进安装包；示例见 config/settings.example.json
 config/settings.json
 config/settings.json.tmp
+config/care_state.json
+config/care_state.json.tmp

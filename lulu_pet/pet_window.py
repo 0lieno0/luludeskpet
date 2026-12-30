@@ -27,6 +27,20 @@ from PySide6.QtWidgets import QApplication, QDialog, QMenu, QMessageBox, QWidget
 
 from . import __version__
 from .bubble import BubbleWidget
+from .care import CareEngine, CareStore
+from .care_assets import (
+    BUBBLE_FRAME_COUNT,
+    BUBBLE_INTERVAL_MS,
+    CANVAS_SIZE,
+    FRAME_INTERVAL_MS,
+    LOOP_ACTIONS,
+    bubble_frame_paths,
+    idle_gif_path,
+    load_icon,
+    load_pixmap,
+    load_sequence,
+)
+from .care_panel import CarePanel
 from .character_gallery import (
     CharacterGalleryDialog,
     load_character_entries,
@@ -60,6 +74,7 @@ from .paths import (
     project_root,
     resource_path,
     updates_dir,
+    user_care_state_path,
     user_characters_dir,
     user_favorites_path,
 )
@@ -99,6 +114,7 @@ FOCUS_MAX_STAGE_MINUTES = 25
 FOCUS_STICKER_DURATION_MS = 2600
 TREAT_HOP_SECONDS = 1.2
 TREAT_HOP_HEIGHT = 18
+CARE_PARTICLES = ("particle_heart", "particle_star", "particle_confetti", "particle_note", "particle_orange")
 PRANK_DURATION_MS = int(PRANK_DURATION_SECONDS * 1000)
 PRANK_KINDS = tuple(LAN_PRANKS)
 LULU_2048_WINDOW_SIZE = (680, 620)
@@ -118,12 +134,29 @@ class PetWindow(QWidget):
         settings: PetSettings,
         settings_store: SettingsStore | None = None,
         focus_record_store: FocusRecordStore | None = None,
+        care_store: CareStore | None = None,
     ):
         super().__init__()
         self.controller = controller
         self.settings = settings
         self.settings_store = settings_store
         self.focus_record_store = focus_record_store or FocusRecordStore(resource_path("config", "focus_records.json"))
+        self.care_store = care_store or CareStore(user_care_state_path())
+        self.care: CareEngine = self.care_store.load()
+        self._care_touched = False
+        self._care_action: str | None = None
+        self._care_frames: tuple[QPixmap, ...] = ()
+        self._care_frame_index = 0
+        self._care_pixmap = QPixmap()
+        self._care_loop = False
+        self._care_pending_celebrate = False
+        self._care_sleeping = False
+        self._care_form_active = False
+        self._care_panel: CarePanel | None = None
+        self._particles: list[dict] = []
+        self._bubble_frames: tuple[QPixmap, ...] = ()
+        self._bubble_index = 0
+        self._care_ui_elapsed = 0.0
         self._drag_offset = QPoint()
         self._press_global = QPoint()
         self._dragging = False
@@ -188,10 +221,14 @@ class PetWindow(QWidget):
             label: resource_path("assets", "lulu_transparent_gifs", filename)
             for label, filename in EXTRA_CHARACTER_GIFS.items()
         }
+        care_idle_asset = idle_gif_path()
+        if not care_idle_asset.is_file():
+            care_idle_asset = self._default_character_asset
         self._character_assets = {
             "body": self._resolve_character_asset(settings.character_file),
             "lifted": self._lifted_character_asset,
             "rest": self._rest_character_asset,
+            "care_idle": care_idle_asset,
         }
         self._focus_assets = [
             resource_path("assets", "lulu_FocusMode", f"{index}.gif")
@@ -218,6 +255,9 @@ class PetWindow(QWidget):
         self._tick_timer = QTimer(self)
         self._tick_timer.timeout.connect(self._on_tick)
         self._tick_timer.start(55)
+        self._care_timer = QTimer(self)
+        self._care_timer.setInterval(FRAME_INTERVAL_MS)
+        self._care_timer.timeout.connect(self._advance_care_action)
         self.lan_controller = None
 
         self._speech_timer = QTimer(self)
@@ -270,6 +310,274 @@ class PetWindow(QWidget):
             return
         source = self._next_sticker_asset() if self._sticker_assets else self.controller.assets.random_file_path()
         self._load_sticker(source or self._character_assets["body"])
+
+    # ---- 养成玩法 ----
+    def open_care_panel(self) -> None:
+        if self._focus_active:
+            return
+        if self.care.tick(time.time()):
+            self._care_touched = True
+        if self._care_panel is None:
+            panel = CarePanel()
+            panel.actionRequested.connect(self._on_care_panel_action)
+            self._care_panel = panel
+        self._enter_care_form()
+        self._care_panel.set_busy(bool(self._care_action))
+        self._care_panel.refresh(self.care)
+        self._care_panel.show_near(self)
+
+    def _on_care_panel_action(self, action: str, food_id: str) -> None:
+        self.start_care_action(action, food_id or None)
+
+    def start_care_action(self, action: str, food_id: str | None = None) -> bool:
+        """触发一次养成互动：结算数值 → 播放 256 动作序列 → 播完回养成待机。"""
+        if self._focus_active or self._dragging or self._active_game_window is not None:
+            return False
+        if self._care_action:
+            if not self._care_sleeping:
+                return False
+            self.wake_up()
+        if self._poke_flying_active or self._chase_active:
+            return False
+        now = time.time()
+        outcome = self.care.act(action, food_id, now)
+        if not outcome.ok:
+            if outcome.reason:
+                self._bubble.show_message(outcome.reason, self, duration_ms=2200)
+            return False
+        self._care_touched = True
+        if self._resting:
+            self._leave_rest_mode()
+        self._cancel_treat_hop()
+        self._clear_prank()
+        self._abort_poke_flight()
+        self._abort_chase()
+        self._clear_sticker()
+        self._enter_care_form()
+        self._start_care_sequence(outcome.animation, loop=action == "sleep")
+        self._care_sleeping = action == "sleep"
+        self._care_pending_celebrate = bool(outcome.leveled_up)
+        if action == "check_status":
+            self._bubble.show_message(self._status_summary(), self, duration_ms=3200)
+            self.open_care_panel()
+        elif outcome.message:
+            self._bubble.show_message(outcome.message, self, duration_ms=2600)
+        self._save_care_state()
+        self._refresh_care_panel()
+        return True
+
+    def wake_up(self) -> None:
+        """叫醒正在哄睡的噜噜（点击、拖动或触发其它互动都会调用）。"""
+        if not self._care_sleeping:
+            return
+        self._care_timer.stop()
+        self._care_action = None
+        self._care_frames = ()
+        self._care_pixmap = QPixmap()
+        self._care_loop = False
+        self._care_sleeping = False
+        outcome = self.care.wake(time.time())
+        self._care_touched = True
+        self._save_care_state()
+        self._character_key = ""
+        self._apply_character_for_mode(self.motion.mode)
+        if outcome.leveled_up:
+            self._bubble.show_message(outcome.message, self, duration_ms=2600)
+            self._spawn_celebration_particles()
+            self._start_care_sequence("celebrate")
+        else:
+            self._bubble.show_message(outcome.message or "睡醒啦～精神满满！", self, duration_ms=2400)
+        self._refresh_care_panel()
+        self.update()
+
+    def _start_care_sequence(self, action: str, *, loop: bool = False) -> None:
+        frames = load_sequence(action)
+        if not frames:
+            self._finish_care_action()
+            return
+        self._care_action = action
+        self._care_frames = frames
+        self._care_frame_index = 0
+        self._care_loop = bool(loop) or action in LOOP_ACTIONS
+        self._care_pixmap = frames[0]
+        self._bubble_frames = (
+            tuple(load_pixmap(path, CANVAS_SIZE) for path in bubble_frame_paths()) if action == "bath" else ()
+        )
+        self._bubble_index = 0
+        if action == "bath":
+            self.clearMask()
+        else:
+            self._apply_alpha_mask(self._care_pixmap)
+        self._care_timer.start()
+        self.update()
+
+    def _advance_care_action(self) -> None:
+        if not self._care_action or not self._care_frames:
+            self._care_timer.stop()
+            return
+        self._care_frame_index += 1
+        if self._care_sleeping:
+            if self.care.tick(time.time(), sleeping=True):
+                self._care_touched = True
+            if self.care.state.energy >= 100.0:
+                self._finish_sleep_auto()
+                return
+        if self._care_frame_index >= len(self._care_frames):
+            if self._care_loop:
+                self._care_frame_index = 0
+            else:
+                if self._care_pending_celebrate:
+                    self._care_pending_celebrate = False
+                    self._care_action = None
+                    self._care_frames = ()
+                    self._spawn_celebration_particles()
+                    self._start_care_sequence("celebrate")
+                    return
+                self._finish_care_action()
+                return
+        self._care_pixmap = self._care_frames[self._care_frame_index]
+        self._bubble_index = (
+            self._care_frame_index * FRAME_INTERVAL_MS // max(1, BUBBLE_INTERVAL_MS)
+        ) % max(1, BUBBLE_FRAME_COUNT)
+        if self._care_action == "bath" or self._particles:
+            self.clearMask()
+        else:
+            self._apply_alpha_mask(self._care_pixmap)
+        self.update()
+
+    def _finish_sleep_auto(self) -> None:
+        self._care_timer.stop()
+        self._care_action = None
+        self._care_frames = ()
+        self._care_pixmap = QPixmap()
+        self._care_loop = False
+        self._care_sleeping = False
+        self.care.wake(time.time())
+        self._care_touched = True
+        self._save_care_state()
+        self._character_key = ""
+        self._apply_character_for_mode(self.motion.mode)
+        self._bubble.show_message("睡饱啦～精神满满！", self, duration_ms=2400)
+        self._refresh_care_panel()
+        self.update()
+
+    def _finish_care_action(self) -> None:
+        self._care_timer.stop()
+        self._care_action = None
+        self._care_frames = ()
+        self._care_pixmap = QPixmap()
+        self._care_loop = False
+        self._care_pending_celebrate = False
+        self._care_sleeping = False
+        self._bubble_frames = ()
+        self._character_key = ""
+        self._apply_character_for_mode(self.motion.mode)
+        self._refresh_care_panel()
+        self.update()
+
+    def _stop_care_action(self) -> None:
+        self._care_timer.stop()
+        self._care_action = None
+        self._care_frames = ()
+        self._care_pixmap = QPixmap()
+        self._care_loop = False
+        self._care_pending_celebrate = False
+        self._care_sleeping = False
+        self._particles = []
+        self._bubble_frames = ()
+        self._refresh_care_panel()
+
+    def _enter_care_form(self) -> None:
+        if self._resting:
+            self._leave_rest_mode()
+        if self._care_form_active:
+            return
+        self._care_form_active = True
+        self._character_key = ""
+        self._apply_character_for_mode(self.motion.mode)
+        self.update()
+
+    def _leave_care_form(self) -> None:
+        self._stop_care_action()
+        if not self._care_form_active:
+            return
+        self._care_form_active = False
+        self._character_key = ""
+        self._apply_character_for_mode(self.motion.mode)
+        self.update()
+
+    def _status_summary(self) -> str:
+        snap = self.care.snapshot()
+        level, name = self.care.level_info()
+        return (
+            f"饱食 {snap['hunger']} · 清洁 {snap['clean']} · 心情 {snap['mood']} · "
+            f"精力 {snap['energy']} · 亲密度 {snap['bond']}（Lv.{level} {name}）"
+        )
+
+    def _save_care_state(self) -> None:
+        try:
+            self.care_store.save(self.care)
+            self._care_touched = False
+        except OSError:
+            pass
+
+    def _refresh_care_panel(self) -> None:
+        if self._care_panel is not None and self._care_panel.isVisible():
+            self._care_panel.set_busy(bool(self._care_action))
+            self._care_panel.refresh(self.care)
+
+    def _spawn_celebration_particles(self) -> None:
+        now = time.monotonic()
+        for index in range(18):
+            self._particles.append(
+                {
+                    "kind": CARE_PARTICLES[index % len(CARE_PARTICLES)],
+                    "x": random.uniform(0.2, 0.8),
+                    "y": random.uniform(0.25, 0.55),
+                    "vx": random.uniform(-0.18, 0.18),
+                    "vy": random.uniform(-0.55, -0.25),
+                    "born": now,
+                    "life": random.uniform(0.9, 1.4),
+                    "size": random.choice((15, 18, 20)),
+                }
+            )
+        self.clearMask()
+
+    def _advance_care_particles(self) -> None:
+        if not self._particles:
+            return
+        now = time.monotonic()
+        self._particles = [p for p in self._particles if now - p["born"] < p["life"]]
+        self.update()
+
+    def _paint_care_overlays(self, painter: QPainter) -> None:
+        if self._care_action == "bath" and self._bubble_frames:
+            bubble = self._bubble_frames[self._bubble_index % len(self._bubble_frames)]
+            if not bubble.isNull():
+                painter.save()
+                painter.setOpacity(0.85)
+                painter.drawPixmap(self._fit_rect(bubble.size()), bubble)
+                painter.restore()
+        now = time.monotonic()
+        for particle in self._particles:
+            age = (now - particle["born"]) / particle["life"]
+            if age < 0 or age > 1:
+                continue
+            pixmap = load_icon(particle["kind"], particle["size"])
+            if pixmap.isNull():
+                continue
+            x = particle["x"] * self.width() + particle["vx"] * self.width() * (now - particle["born"])
+            y = particle["y"] * self.height() + particle["vy"] * self.height() * (now - particle["born"])
+            painter.save()
+            painter.setOpacity(max(0.0, 1.0 - age))
+            painter.drawPixmap(int(x - particle["size"] / 2), int(y - particle["size"] / 2), pixmap)
+            painter.restore()
+        if not self._sticker_active and not self._focus_active:
+            badge = self.care.badge(time.time())
+            if badge:
+                badge_pixmap = load_icon(f"badge_{badge}", 30)
+                if not badge_pixmap.isNull():
+                    painter.drawPixmap(4, 2, badge_pixmap)
 
     def trigger_poked(
         self,
@@ -491,6 +799,7 @@ class PetWindow(QWidget):
     def trigger_focus_mode(self) -> None:
         if self._focus_active:
             return
+        self._leave_care_form()
         self._focus_active = True
         self._cancel_treat_hop()
         self._clear_prank()
@@ -643,6 +952,7 @@ class PetWindow(QWidget):
 
         self.add_focus_mode_menu(menu)
         self.add_games_menu(menu)
+        menu.addAction("照顾噜噜", self.open_care_panel)
         menu.addAction("休息一下", self.trigger_rest)
         menu.addAction("签订契约", self.sign_contract)
         self.add_character_change_menu(menu)
@@ -835,6 +1145,7 @@ class PetWindow(QWidget):
             return
         self._pre_game_visible = self.isVisible()
         self._pre_game_motion_paused = self._motion_paused
+        self._leave_care_form()
         self._cancel_treat_hop()
         self._clear_prank()
         self._abort_poke_flight()
@@ -896,6 +1207,9 @@ class PetWindow(QWidget):
         elif event.buttons() & Qt.LeftButton:
             global_pos = event.globalPosition().toPoint()
             if self._drag_intent.move(global_pos.x(), global_pos.y()):
+                if self._care_sleeping:
+                    self.wake_up()
+                self._leave_care_form()
                 self._leave_rest_mode()
                 self._cancel_treat_hop()
                 self._abort_poke_flight()
@@ -910,6 +1224,11 @@ class PetWindow(QWidget):
         if self._focus_active and event.button() == Qt.LeftButton:
             self._drag_intent.release()
             self._dragging = False
+            event.accept()
+            return
+        if event.button() == Qt.LeftButton and self._care_sleeping and not self._dragging:
+            self._drag_intent.release()
+            self.wake_up()
             event.accept()
             return
         if event.button() == Qt.LeftButton and self._dragging:
@@ -928,6 +1247,14 @@ class PetWindow(QWidget):
             if self._focus_active:
                 event.accept()
                 return
+            if self._care_sleeping:
+                self._drag_intent.release()
+                self.wake_up()
+                event.accept()
+                return
+            if self._care_action:
+                event.accept()
+                return
             self.controller.handle_click()
             self.trigger_sticker()
             self._say_random_line(force=True)
@@ -942,7 +1269,9 @@ class PetWindow(QWidget):
         painter.setCompositionMode(QPainter.CompositionMode_Source)
         painter.fillRect(self.rect(), QColor(0, 0, 0, 0))
         painter.setCompositionMode(QPainter.CompositionMode_SourceOver)
-        if self._sticker_active and not self._sticker_pixmap.isNull():
+        if self._care_action and not self._care_pixmap.isNull():
+            self._paint_pixmap(painter, self._care_pixmap, self._motion_frame)
+        elif self._sticker_active and not self._sticker_pixmap.isNull():
             self._paint_pixmap(painter, self._sticker_pixmap, self._motion_frame)
         elif self._motion_frame and not self._pixmap.isNull():
             self._paint_character(painter, self._motion_frame)
@@ -950,6 +1279,7 @@ class PetWindow(QWidget):
             self._paint_placeholder(painter)
         if self._prank_kind:
             self._paint_prank_overlay(painter)
+        self._paint_care_overlays(painter)
 
     def _prank_anchor_profile(self):
         """恶作剧覆盖层锚点：默认摩托噜噜按实际五官位置校准，其余形象沿用居中比例。"""
@@ -973,6 +1303,9 @@ class PetWindow(QWidget):
 
     def closeEvent(self, event):  # noqa: N802 - Qt override
         self.save_state()
+        self._stop_care_action()
+        if self._care_panel is not None:
+            self._care_panel.close()
         self._cancel_treat_hop()
         self._clear_prank()
         self._abort_poke_flight()
@@ -993,6 +1326,8 @@ class PetWindow(QWidget):
         self._clear_prank()
         self._abort_chase()
         self._bubble.hide()
+        if self._care_panel is not None:
+            self._care_panel.hide()
         super().hideEvent(event)
 
     def moveEvent(self, event):  # noqa: N802 - Qt override
@@ -1012,6 +1347,17 @@ class PetWindow(QWidget):
     def _on_tick(self) -> None:
         self._advance_treat_hop()
         self._expire_prank_if_needed()
+        if self.isVisible():
+            if self.care.tick(time.time()):
+                self._care_touched = True
+            self._care_ui_elapsed += 0.055
+            if self._care_ui_elapsed >= 0.5:
+                self._care_ui_elapsed = 0.0
+                self._refresh_care_panel()
+        self._advance_care_particles()
+        if self._care_action:
+            self.update()
+            return
         if self._focus_active:
             self._update_focus_stage()
             self._focus_timer.set_elapsed(self._focus_elapsed_seconds())
@@ -1070,6 +1416,8 @@ class PetWindow(QWidget):
         self.update()
 
     def _say_random_line(self, force: bool = False) -> None:
+        if self._care_action or self._care_sleeping:
+            return
         if self._poke_flight_pending or self._chase_active:
             # 等待戳一戳气泡或逗噜棒追逐期间不要用随机台词覆盖它
             return
@@ -1128,16 +1476,19 @@ class PetWindow(QWidget):
         if key == self._character_key:
             return
         self._character_key = key
-        self._load_character(self._character_assets[key])
+        scale_to = CANVAS_SIZE if key == "care_idle" else 0
+        self._load_character(self._character_assets[key], scale_to=scale_to)
 
     def _character_key_for_mode(self, mode: MotionMode) -> str:
-        if self._motion_paused:
-            return "body"
         if self._poke_flying_active:
             # 被戳飞的整个过程（含落地前的下落）都保持当前形象，不切举高形象。
             return "body"
         if self._chase_active:
             # 追逗噜棒时保持当前形象和大小，不切举高或表情形象。
+            return "body"
+        if self._care_form_active:
+            return "care_idle"
+        if self._motion_paused:
             return "body"
         if mode in (MotionMode.DRAGGED, MotionMode.FALLING):
             return "lifted"
@@ -1169,20 +1520,22 @@ class PetWindow(QWidget):
             movie.stop()
             movie.deleteLater()
 
-    def _load_character(self, path: Path) -> None:
+    def _load_character(self, path: Path, scale_to: int = 0) -> None:
         self._release_character_movie()
         self._pixmap = QPixmap()
         movie = self._movie_from_file(path)
         if movie is not None and movie.isValid():
-            movie.frameChanged.connect(lambda _: self._set_character_frame(movie))
+            movie.frameChanged.connect(lambda _: self._set_character_frame(movie, scale_to))
             self._movie = movie
             movie.start()
-            self._set_character_frame(movie)
+            self._set_character_frame(movie, scale_to)
             return
         if movie is not None:
             movie.deleteLater()
         pixmap = QPixmap(str(path))
         if not pixmap.isNull():
+            if scale_to > 0 and (pixmap.width() != scale_to or pixmap.height() != scale_to):
+                pixmap = pixmap.scaled(scale_to, scale_to, Qt.KeepAspectRatio, Qt.SmoothTransformation)
             self._pixmap = pixmap
 
     def _resolve_character_asset(self, file_name: str) -> Path:
@@ -1213,8 +1566,13 @@ class PetWindow(QWidget):
             character_file=self._character_assets["body"].name,
         )
         self._save_settings()
+        if self._care_touched:
+            self._save_care_state()
 
     def _set_body_character(self, path: Path, *, save: bool = True) -> None:
+        self._leave_care_form()
+        if self._care_panel is not None:
+            self._care_panel.hide()
         self._character_assets["body"] = path
         self.settings = replace(self.settings, character_file=path.name)
         self._resting = False
@@ -1229,9 +1587,12 @@ class PetWindow(QWidget):
             timer.start(timer.interval())
         self.update()
 
-    def _set_character_frame(self, movie: QMovie) -> None:
-        self._pixmap = movie.currentPixmap()
-        if not self._sticker_active:
+    def _set_character_frame(self, movie: QMovie, scale_to: int = 0) -> None:
+        pixmap = movie.currentPixmap()
+        if scale_to > 0 and not pixmap.isNull():
+            pixmap = pixmap.scaled(scale_to, scale_to, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        self._pixmap = pixmap
+        if not self._sticker_active and not self._care_action:
             self._apply_alpha_mask(self._pixmap)
         self.update()
 
@@ -1273,6 +1634,7 @@ class PetWindow(QWidget):
         ]
 
     def _enter_rest_mode(self) -> None:
+        self._leave_care_form()
         self._cancel_treat_hop()
         self._clear_prank()
         self._abort_chase()

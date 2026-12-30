@@ -53,6 +53,11 @@ def user_lan_store_path() -> Path:
     return user_data_dir() / "lan.json"
 
 
+def user_care_state_path() -> Path:
+    """养成玩法状态（饱食/清洁/心情/精力/亲密度），与设置同目录。"""
+    return user_data_dir() / "care_state.json"
+
+
 def user_characters_dir() -> Path:
     """用户自行添加的自定义形象目录，放在桌宠目录内的 config 下（不占 C 盘用户目录），升级覆盖时保留。"""
     return resource_path("config", "characters")
