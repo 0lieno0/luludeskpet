@@ -14,7 +14,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, Qt
 from PySide6.QtGui import QMouseEvent
-from PySide6.QtWidgets import QApplication, QMenu, QPushButton
+from PySide6.QtWidgets import QApplication, QDialog, QMenu, QPushButton
 
 from lulu_pet import __version__
 from lulu_pet.lan_controller import (
@@ -28,7 +28,14 @@ from lulu_pet.lan_controller import (
 )
 import lulu_pet.lan_controller as lan_controller_module
 from lulu_pet.lan_dialogs import LanConsentDialog, LanMessageDialog, LanMoodDialog, LanNameDialog
-from lulu_pet.draw_guess import DrawBoardDialog, DrawCanvas, DrawGuessDialog, random_draw_words
+from lulu_pet.draw_guess import (
+    DRAW_WORD_BANK,
+    DrawBoardDialog,
+    DrawCanvas,
+    DrawGuessDialog,
+    DrawTargetsDialog,
+    random_draw_words,
+)
 from lulu_pet.lan_guest import (
     GUEST_DEFAULT_HOLD_MS,
     GUEST_TAG_HEIGHT,
@@ -69,6 +76,7 @@ from lulu_pet.lan_protocol import (
     encode_line,
     clean_request_text,
     MAX_DRAW_GUESS_LENGTH,
+    MAX_DRAW_WORD_LENGTH,
     new_peer_id,
     new_request_id,
     parse_beacon,
@@ -971,17 +979,20 @@ class LanControllerTests(unittest.TestCase):
             [{"color": 1, "points": [(10, 20), (40, 60)]}],
         )
         self.assertIn("draw_guess", AUTO_ACCEPT_ACTIONS)
-        with mock.patch.object(
-            lan_controller_module.DrawGuessDialog, "ask", return_value=(True, "奶茶", "奶茶")
-        ) as ask:
+        with mock.patch.object(lan_controller_module.DrawGuessDialog, "show"):
             self.fake.events.put(
                 ("incoming", IncomingRequest("req-dg000001", _peer(), "draw_guess", payload))
             )
             self.lan._poll()
-        self.assertEqual(calls, [])
-        self.assertEqual(self.fake.responded, [("req-dg000001", True, "accepted")])
-        self.assertEqual(ask.call_count, 1)
-        self.assertEqual(ask.call_args.args[1]["answer"], "奶茶")
+            self.assertEqual(calls, [])
+            self.assertEqual(self.fake.responded, [("req-dg000001", True, "accepted")])
+            dialog = self.lan._active_draw_guess
+            self.assertIsNotNone(dialog)
+            self.assertEqual(dialog.answer, "奶茶")
+            buttons = {b.text(): b for b in dialog.option_buttons}
+            self.assertEqual(sorted(buttons), ["咖啡", "奶茶", "蛋糕"])
+            buttons["奶茶"].click()
+        self.assertIsNone(self.lan._active_draw_guess)
         self.assertIn("猜对啦", self.window._bubble.label.text())
         self.assertIn("奶茶", self.window._bubble.label.text())
         self.assertTrue(self.window._hop_active)
@@ -1020,6 +1031,114 @@ class LanControllerTests(unittest.TestCase):
         self.lan._poll()
         self.assertIn("没猜出来", self.window._bubble.label.text())
         self.assertIn("咖啡", self.window._bubble.label.text())
+
+    def test_draw_guess_reveal_request_needs_author_confirmation(self):
+        # 猜测者请求揭晓：出题方弹确认窗，同意才发「同意揭晓」
+        with mock.patch.object(
+            lan_controller_module.DrawRevealConsentDialog, "ask", return_value=True
+        ) as ask:
+            self.fake.events.put(
+                (
+                    "incoming",
+                    IncomingRequest(
+                        "req-dg-reveal1", _peer(), "message", "【你画我猜】请求揭晓：水豚"
+                    ),
+                )
+            )
+            self.lan._poll()
+        self.assertEqual(ask.call_count, 1)
+        self.assertEqual(ask.call_args.args[:2], ("小红", "水豚"))
+        self.assertIn("已同意公布", self.window._bubble.label.text())
+        self.assertTrue(wait_until(lambda: self.fake.sent, timeout=2.0))
+        self.assertEqual(self.fake.sent[-1], ("b" * 32, "message", "【你画我猜】同意揭晓：水豚"))
+        # 排空上一轮的发送回执（否则会占用下一次 _poll 的事件队列）
+        self.assertTrue(wait_until(lambda: not self.fake.events.empty(), timeout=2.0))
+        while not self.fake.events.empty():
+            self.lan._poll()
+
+        # 出题方不同意
+        with mock.patch.object(
+            lan_controller_module.DrawRevealConsentDialog, "ask", return_value=False
+        ):
+            self.fake.events.put(
+                (
+                    "incoming",
+                    IncomingRequest(
+                        "req-dg-reveal2", _peer(), "message", "【你画我猜】请求揭晓：水豚"
+                    ),
+                )
+            )
+            self.lan._poll()
+        self.assertIn("继续猜", self.window._bubble.label.text())
+        self.assertTrue(wait_until(lambda: len(self.fake.sent) >= 2, timeout=2.0))
+        self.assertEqual(self.fake.sent[-1], ("b" * 32, "message", "【你画我猜】拒绝揭晓：水豚"))
+
+    def test_draw_guess_reveal_reply_applies_to_active_dialog(self):
+        requested = []
+        dialog = DrawGuessDialog(
+            "小红",
+            {"answer": "水豚", "options": [], "strokes": [{"color": 1, "points": [(10, 10)]}]},
+            on_reveal_request=requested.append,
+        )
+        dialog._request_reveal()
+        self.assertTrue(dialog.is_awaiting_reveal)
+        self.assertEqual(requested, ["水豚"])
+        dialog._lan_peer = _peer()
+        self.lan._active_draw_guess = dialog
+        try:
+            self.fake.events.put(
+                (
+                    "incoming",
+                    IncomingRequest(
+                        "req-dg-reveal3", _peer(), "message", "【你画我猜】同意揭晓：水豚"
+                    ),
+                )
+            )
+            self.lan._poll()
+            self.assertFalse(dialog.is_awaiting_reveal)
+            self.assertEqual(dialog.result(), (False, "水豚", ""))
+        finally:
+            self.lan._active_draw_guess = None
+            dialog._reveal_timer.stop()
+            dialog.close()
+
+        # 没有等待中的弹窗时收到回复，不应出错也不应打扰用户
+        bubble_before = self.window._bubble.label.text()
+        self.fake.events.put(
+            (
+                "incoming",
+                IncomingRequest("req-dg-reveal4", _peer(), "message", "【你画我猜】拒绝揭晓：水豚"),
+            )
+        )
+        self.lan._poll()
+        self.assertEqual(self.window._bubble.label.text(), bubble_before)
+
+    def test_draw_guess_multi_sends_same_payload_to_selected_peers(self):
+        red = _peer("b" * 32, "小红")
+        blue = _peer("c" * 32, "小蓝")
+        green = _peer("d" * 32, "小绿")
+        self.fake.peer_list = [red, blue, green]
+        payload = encode_draw_payload("水豚", [], [{"color": 1, "points": [(10, 10), (60, 40)]}])
+        with mock.patch.object(
+            lan_controller_module.DrawTargetsDialog, "ask", return_value=[red, green]
+        ) as ask_targets, mock.patch.object(
+            lan_controller_module.DrawBoardDialog, "get_drawing", return_value=payload
+        ) as get_drawing:
+            self.lan.draw_guess_multi()
+        self.assertEqual(ask_targets.call_count, 1)
+        self.assertEqual(get_drawing.call_count, 1)
+        self.assertTrue(wait_until(lambda: len(self.fake.sent) >= 2, timeout=2.0))
+        self.assertEqual(
+            sorted(self.fake.sent),
+            sorted([("b" * 32, "draw_guess", payload), ("d" * 32, "draw_guess", payload)]),
+        )
+
+        # 没有在线小伙伴时不弹选人窗
+        self.fake.peer_list = []
+        with mock.patch.object(lan_controller_module.DrawTargetsDialog, "ask") as ask_targets:
+            self.lan.draw_guess_multi()
+        self.assertEqual(ask_targets.call_count, 0)
+        self.assertIn("暂无小伙伴", self.window._bubble.label.text())
 
     def test_draw_guess_menu_opens_board_and_sends_payload(self):
         payload = encode_draw_payload(
@@ -1272,6 +1391,7 @@ class LanControllerTests(unittest.TestCase):
         texts = action_texts(lan_menu)
         self.assertIn("小红（在线 · 摸鱼中）", texts)
         self.assertIn("小蓝（专注中）", texts)
+        self.assertIn("你画我猜（多人）", texts)
         self.assertIn("刷新小伙伴", texts)
         self.assertTrue(any(text.startswith("我的昵称：") for text in texts))
         self.assertTrue(any(text.startswith("我的心情：") for text in texts))
@@ -1684,11 +1804,33 @@ class DrawGuessTests(unittest.TestCase):
         self.assertIsNotNone(decode_draw_payload(limited))
         self.assertGreater(len(decode_draw_payload(limited)["strokes"]), 0)
         # 非法载荷
-        for bad in ("", "奶茶|咖啡/奶茶", "奶茶|咖啡/奶茶/蛋糕|xx;1,2", "奶茶|咖啡/咖啡/蛋糕|", "奶茶|咖啡/奶茶/蛋糕|c9;1,2", "奶茶|咖啡/奶茶/蛋糕|c0;999,1"):
+        for bad in ("", "奶茶|咖啡/奶茶", "奶茶|咖啡/奶茶/蛋糕|xx;1,2", "奶茶|咖啡/咖啡/蛋糕|", "奶茶|咖啡/奶茶/蛋糕|c9;1,2", "奶茶|咖啡/奶茶/蛋糕|c0;999,1", "||", "|咖啡/奶茶/蛋糕|", "小猫|咖啡/奶茶/", "小猫|咖啡/奶茶"):
             self.assertIsNone(decode_draw_payload(bad))
         self.assertIsNone(parse_request(build_request(new_request_id(), "a" * 32, "小明", "draw_guess", "bad")))
 
-    def test_random_draw_words_has_three_unique_options(self):
+        # 自定义出题：不带选项，由接收方输入答案
+        custom = encode_draw_payload("小猫", [], strokes)
+        self.assertEqual(custom, "小猫||c1;10,20,40,60,240,250|c6;100,100|")
+        custom_decoded = decode_draw_payload(custom)
+        self.assertEqual(custom_decoded["answer"], "小猫")
+        self.assertEqual(custom_decoded["options"], [])
+        self.assertEqual(custom_decoded["strokes"], strokes)
+        parsed_custom = parse_request(
+            build_request(new_request_id(), "a" * 32, "小明", "draw_guess", custom)
+        )
+        self.assertEqual(parsed_custom["text"], custom)
+        # 自定义出题也可以不带任何笔迹（空画布），但不能没有谜底
+        self.assertEqual(decode_draw_payload("水豚||")["options"], [])
+        self.assertIsNone(decode_draw_payload("||"))
+
+    def test_draw_word_bank_has_100_unique_groups(self):
+        self.assertEqual(len(DRAW_WORD_BANK), 100)
+        words = [word for group in DRAW_WORD_BANK for word in group]
+        self.assertEqual(len(words), 300)
+        self.assertEqual(len(set(words)), 300)
+        for group in DRAW_WORD_BANK:
+            self.assertEqual(len(group), 3)
+            self.assertTrue(all(0 < len(word) <= MAX_DRAW_WORD_LENGTH for word in group))
         for _ in range(20):
             answer, options = random_draw_words()
             self.assertIn(answer, options)
@@ -1759,6 +1901,53 @@ class DrawGuessTests(unittest.TestCase):
             dialog._timer.stop()
             dialog.close()
 
+    def test_draw_board_dialog_custom_question_mode(self):
+        dialog = DrawBoardDialog("奶茶", ["咖啡", "奶茶", "蛋糕"])
+        try:
+            self.assertEqual(dialog.mode, "choice")
+            dialog.canvas.strokes = [{"color": 3, "points": [(10, 10), (90, 70)]}]
+            dialog._toggle_custom()
+            self.assertEqual(dialog.mode, "custom")
+            self.assertEqual(dialog.mode_button.text(), "随机出题")
+            self.assertFalse(dialog.swap_button.isEnabled())
+            self.assertTrue(dialog.canvas.is_empty)
+            # 没填谜底不能发送
+            dialog._on_send()
+            self.assertNotEqual(dialog.result(), QDialog.DialogCode.Accepted)
+            self.assertIn("谜底", dialog.tip_label.text())
+            # 填了谜底后发送：载荷不带选项，答案就是自定义谜底
+            dialog.word_input.setText("水豚")
+            dialog.canvas.strokes = [{"color": 4, "points": [(30, 40), (120, 100)]}]
+            dialog._on_send()
+            self.assertEqual(dialog.result(), QDialog.DialogCode.Accepted)
+            payload = dialog.payload()
+            decoded = decode_draw_payload(payload)
+            self.assertEqual(decoded["answer"], "水豚")
+            self.assertEqual(decoded["options"], [])
+            self.assertEqual(decoded["strokes"], dialog.canvas.strokes)
+            self.assertIsNotNone(parse_request(build_request(new_request_id(), "a" * 32, "小明", "draw_guess", payload)))
+            # 切回随机出题：重新抽词并清空画板
+            dialog._toggle_custom()
+            self.assertEqual(dialog.mode, "choice")
+            self.assertEqual(dialog.mode_button.text(), "自己出题")
+            self.assertTrue(dialog.swap_button.isEnabled())
+            self.assertTrue(dialog.canvas.is_empty)
+        finally:
+            dialog._timer.stop()
+            dialog.close()
+
+        # 自己出题但超时没填谜底：不自动发送，提示补填
+        timeout_dialog = DrawBoardDialog("奶茶", ["咖啡", "奶茶", "蛋糕"])
+        try:
+            timeout_dialog._toggle_custom()
+            timeout_dialog._remaining = 1
+            timeout_dialog._tick()
+            self.assertNotEqual(timeout_dialog.result(), QDialog.DialogCode.Accepted)
+            self.assertIn("时间到", timeout_dialog.tip_label.text())
+        finally:
+            timeout_dialog._timer.stop()
+            timeout_dialog.close()
+
     def test_draw_guess_dialog_correct_wrong_and_reveal(self):
         drawing = {
             "answer": "奶茶",
@@ -1785,6 +1974,131 @@ class DrawGuessTests(unittest.TestCase):
             self.assertEqual(dialog2.result(), (False, "奶茶", ""))
         finally:
             dialog2.close()
+
+    def test_draw_guess_dialog_custom_question_input_answer(self):
+        drawing = {
+            "answer": "水豚",
+            "options": [],
+            "strokes": [{"color": 2, "points": [(20, 20), (120, 120)]}],
+        }
+        dialog = DrawGuessDialog("小红", drawing)
+        try:
+            self.assertTrue(dialog.input_mode)
+            self.assertEqual(dialog.option_buttons, [])
+            self.assertIsNotNone(dialog.input_edit)
+            self.assertIsNotNone(dialog.submit_button)
+            # 空输入不扣次数
+            dialog._submit_input()
+            self.assertIn("先输入", dialog.status_label.text())
+            # 错误答案扣一次并清空输入框
+            dialog.input_edit.setText("小猪")
+            dialog.submit_button.click()
+            self.assertEqual(dialog.input_edit.text(), "")
+            self.assertIn("还有 2 次机会", dialog.status_label.text())
+            # 前后空格忽略，答对结束
+            dialog.input_edit.setText(" 水豚 ")
+            dialog.submit_button.click()
+            self.assertEqual(dialog.result(), (True, "水豚", "水豚"))
+        finally:
+            dialog.close()
+
+        dialog2 = DrawGuessDialog("小红", drawing)
+        try:
+            for wrong in ("小猪", "袋鼠", "松鼠"):
+                dialog2.input_edit.setText(wrong)
+                dialog2._submit_input()
+            self.assertEqual(dialog2.result(), (False, "水豚", ""))
+        finally:
+            dialog2.close()
+
+        dialog3 = DrawGuessDialog("小红", drawing)
+        try:
+            dialog3.reveal_button.click()
+            self.assertEqual(dialog3.result(), (False, "水豚", ""))
+        finally:
+            dialog3.close()
+
+    def test_draw_guess_reveal_requires_author_confirmation(self):
+        drawing = {
+            "answer": "水豚",
+            "options": [],
+            "strokes": [{"color": 1, "points": [(10, 10), (40, 40)]}],
+        }
+        requests = []
+        dialog = DrawGuessDialog("小红", drawing, on_reveal_request=requests.append)
+        try:
+            dialog._request_reveal()
+            self.assertTrue(dialog.is_awaiting_reveal)
+            self.assertEqual(requests, ["水豚"])
+            self.assertFalse(dialog.reveal_button.isEnabled())
+            self.assertEqual(dialog.reveal_button.text(), "等待出题方确认…")
+            self.assertFalse(dialog.input_edit.isEnabled())
+            self.assertIn("等 TA 确认", dialog.status_label.text())
+            # 等待期间不能提交答案、也不会重复发请求
+            dialog._submit_input()
+            dialog._request_reveal()
+            self.assertEqual(requests, ["水豚"])
+            # 出题方不同意：恢复作答
+            dialog.on_reveal_reply(False)
+            self.assertFalse(dialog.is_awaiting_reveal)
+            self.assertTrue(dialog.reveal_button.isEnabled())
+            self.assertEqual(dialog.reveal_button.text(), "揭晓答案")
+            self.assertTrue(dialog.input_edit.isEnabled())
+            self.assertIn("不同意", dialog.status_label.text())
+            self.assertEqual(dialog.result(), (False, "水豚", ""))
+            # 再次请求后超时：恢复作答
+            dialog._request_reveal()
+            self.assertEqual(requests, ["水豚", "水豚"])
+            dialog._on_reveal_timeout()
+            self.assertFalse(dialog.is_awaiting_reveal)
+            self.assertTrue(dialog.reveal_button.isEnabled())
+            self.assertIn("还没回应", dialog.status_label.text())
+            # 再次请求后出题方同意：按揭晓结束
+            dialog._request_reveal()
+            self.assertIn("等 TA 确认", dialog.status_label.text())
+            dialog.on_reveal_reply(True)
+            self.assertFalse(dialog.is_awaiting_reveal)
+            self.assertEqual(dialog.result(), (False, "水豚", ""))
+            self.assertEqual(requests, ["水豚", "水豚", "水豚"])
+        finally:
+            dialog._reveal_timer.stop()
+            dialog.close()
+
+        # 选项模式下，已点错的选项在拒绝揭晓后仍保持禁用
+        dialog4 = DrawGuessDialog(
+            "小红",
+            {"answer": "奶茶", "options": ["咖啡", "奶茶", "蛋糕"], "strokes": []},
+            on_reveal_request=lambda _answer: None,
+        )
+        try:
+            buttons = {b.text(): b for b in dialog4.option_buttons}
+            buttons["咖啡"].click()
+            self.assertFalse(buttons["咖啡"].isEnabled())
+            dialog4._request_reveal()
+            self.assertFalse(buttons["奶茶"].isEnabled())
+            dialog4.on_reveal_reply(False)
+            self.assertFalse(buttons["咖啡"].isEnabled())
+            self.assertTrue(buttons["奶茶"].isEnabled())
+            self.assertTrue(buttons["蛋糕"].isEnabled())
+        finally:
+            dialog4._reveal_timer.stop()
+            dialog4.close()
+
+    def test_draw_targets_dialog_defaults_and_selection(self):
+        peers = [_peer("b" * 32, "小红"), _peer("c" * 32, "小蓝"), _peer("d" * 32, "小绿")]
+        dialog = DrawTargetsDialog(peers)
+        try:
+            self.assertEqual([b.text() for b in dialog.checkboxes], ["小红", "小蓝", "小绿"])
+            self.assertTrue(all(b.isChecked() for b in dialog.checkboxes))
+            self.assertEqual([p.name for p in dialog.selected_peers()], ["小红", "小蓝", "小绿"])
+            dialog._set_all(False)
+            self.assertEqual(dialog.selected_peers(), [])
+            dialog.checkboxes[0].setChecked(True)
+            dialog.checkboxes[2].setChecked(True)
+            self.assertEqual([p.name for p in dialog.selected_peers()], ["小红", "小绿"])
+        finally:
+            dialog.close()
+        self.assertEqual(DrawTargetsDialog.ask([]), [])
 
 
 if __name__ == "__main__":

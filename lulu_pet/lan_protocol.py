@@ -181,14 +181,17 @@ def clean_draw_guess_text(value: Any) -> str:
 
 
 def encode_draw_payload(answer: str, options: list[str], strokes: list[dict]) -> str:
-    """把谜底、3 个选项与矢量笔迹编码为紧凑文本；过长时丢弃后续笔画。"""
+    """把谜底、3 个选项（或空列表表示自定义出题的输入作答）与矢量笔迹编码为紧凑文本；过长时丢弃后续笔画。"""
     word = clean_draw_word(answer)
     opts: list[str] = []
-    for option in options[:3]:
-        cleaned = clean_draw_word(option)
-        if cleaned and cleaned not in opts:
-            opts.append(cleaned)
-    if not word or word not in opts or len(opts) != 3:
+    if options:
+        for option in options[:3]:
+            cleaned = clean_draw_word(option)
+            if cleaned and cleaned not in opts:
+                opts.append(cleaned)
+        if not word or word not in opts or len(opts) != 3:
+            return ""
+    elif not word:
         return ""
     out = f"{word}|{'/'.join(opts)}|"
     for stroke in strokes[:MAX_DRAW_STROKES]:
@@ -223,11 +226,18 @@ def decode_draw_payload(value: Any) -> dict[str, Any] | None:
     if len(parts) < 3:
         return None
     answer = clean_draw_word(parts[0])
-    options = [clean_draw_word(part) for part in parts[1].split("/")]
-    if len(options) != 3 or any(not item for item in options) or len(set(options)) != 3:
+    if not answer:
         return None
-    if answer not in options:
-        return None
+    options_text = parts[1].strip()
+    if options_text:
+        options = [clean_draw_word(part) for part in options_text.split("/")]
+        if len(options) != 3 or any(not item for item in options) or len(set(options)) != 3:
+            return None
+        if answer not in options:
+            return None
+    else:
+        # 自定义出题：不带选项，由接收方输入答案猜测
+        options = []
     strokes: list[dict] = []
     for segment in parts[2:]:
         if not segment:

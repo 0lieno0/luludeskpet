@@ -11,7 +11,13 @@ from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QMenu
 
 from . import __version__
-from .draw_guess import DrawBoardDialog, DrawGuessDialog, random_draw_words
+from .draw_guess import (
+    DrawBoardDialog,
+    DrawGuessDialog,
+    DrawRevealConsentDialog,
+    DrawTargetsDialog,
+    random_draw_words,
+)
 from .lan_dialogs import LanConsentDialog, LanMessageDialog, LanMoodDialog, LanNameDialog
 from .lan_guest import LanGuestWindow
 from .lan_protocol import (
@@ -19,6 +25,7 @@ from .lan_protocol import (
     LAN_TREATS,
     MAX_CHARACTER_TRANSFER_BYTES,
     PRANK_DURATION_SECONDS,
+    clean_draw_word,
     clean_mood,
     clean_name,
     decode_draw_payload,
@@ -48,6 +55,10 @@ REMIND_UPDATE_TEXT = f"{REMIND_UPDATE_PREFIX}我这边是 v{__version__}，右�
 REMIND_VERSION_PATTERN = re.compile(r"v(\d+(?:\.\d+)+)")
 DRAW_GUESS_RESULT_PREFIX = "【你画我猜】"
 DRAW_GUESS_RESULT_PATTERN = re.compile(r"^(猜对啦|没猜出来)：(.+)$")
+# 猜测者点「揭晓答案」后需经出题方确认：请求 / 同意 / 拒绝都走普通消息，旧版至少能看到文字。
+DRAW_GUESS_REVEAL_REQUEST_PREFIX = f"{DRAW_GUESS_RESULT_PREFIX}请求揭晓："
+DRAW_GUESS_REVEAL_ACCEPT_PREFIX = f"{DRAW_GUESS_RESULT_PREFIX}同意揭晓："
+DRAW_GUESS_REVEAL_DECLINE_PREFIX = f"{DRAW_GUESS_RESULT_PREFIX}拒绝揭晓："
 AUTO_ACCEPT_ACTIONS = frozenset(
     {"poke", "message", "cat_toy", "treat", "prank", "draw_guess", "remind_update"}
 )
@@ -84,6 +95,7 @@ class LanController(QObject):
         self._guests: list[LanGuestWindow] = []
         self._last_character = ""
         self._last_scale: int | None = None
+        self._active_draw_guess = None
 
         if self._owns_service:
             self._start_service()
@@ -258,25 +270,19 @@ class LanController(QObject):
             drawing = decode_draw_payload(request.text)
             if drawing is None:
                 return
-            solved, answer, _choice = DrawGuessDialog.ask(name, drawing, self.pet_window)
-            if solved:
-                self.pet_window.trigger_treat(
-                    f"猜对啦！答案是「{answer}」～",
-                    bubble_duration_ms=LAN_BUBBLE_DURATION_MS,
-                    bubble_closable=True,
-                )
-            else:
-                self._notify(f"答案是「{answer}」～")
-            result_text = (
-                f"{DRAW_GUESS_RESULT_PREFIX}猜对啦：{answer}"
-                if solved
-                else f"{DRAW_GUESS_RESULT_PREFIX}没猜出来：{answer}"
-            )
-            self._send_async(request.peer, "message", result_text, detail="draw_guess_result")
+            self._open_draw_guess(request.peer, name, drawing)
         elif request.action == "remind_update":
             self._show_update_reminder(name, request.text)
         elif request.action == "message":
-            if request.text.startswith(REMIND_UPDATE_PREFIX):
+            if request.text.startswith(DRAW_GUESS_REVEAL_REQUEST_PREFIX):
+                answer = clean_draw_word(request.text[len(DRAW_GUESS_REVEAL_REQUEST_PREFIX):])
+                if answer:
+                    self._confirm_draw_reveal(request.peer, name, answer)
+            elif request.text.startswith(DRAW_GUESS_REVEAL_ACCEPT_PREFIX):
+                self._handle_draw_reveal_reply(request.peer.peer_id, True)
+            elif request.text.startswith(DRAW_GUESS_REVEAL_DECLINE_PREFIX):
+                self._handle_draw_reveal_reply(request.peer.peer_id, False)
+            elif request.text.startswith(REMIND_UPDATE_PREFIX):
                 match = REMIND_VERSION_PATTERN.search(request.text)
                 self._show_update_reminder(name, match.group(1) if match else "")
             elif request.text.startswith(DRAW_GUESS_RESULT_PREFIX):
@@ -299,6 +305,81 @@ class LanController(QObject):
             self._notify(f"「{name}」的噜噜来串门啦～")
             self._spawn_guest(request.peer, request.character_data)
 
+    def _confirm_draw_reveal(self, peer: LanPeer, name: str, answer: str) -> None:
+        """出题方收到揭晓请求：弹确认窗，同意才把答案公布给猜测者。"""
+        accepted = False
+        self._busy = True
+        try:
+            accepted = DrawRevealConsentDialog.ask(name, answer, self.pet_window)
+        finally:
+            self._busy = False
+        prefix = DRAW_GUESS_REVEAL_ACCEPT_PREFIX if accepted else DRAW_GUESS_REVEAL_DECLINE_PREFIX
+        self._send_async(peer, "message", f"{prefix}{answer}", detail="draw_guess_reveal_reply")
+        if accepted:
+            self._notify(f"已同意公布「{answer}」的答案～")
+        else:
+            self._notify(f"已让「{name}」继续猜～")
+
+    def _handle_draw_reveal_reply(self, peer_id: str, agreed: bool) -> None:
+        dialog = self._active_draw_guess
+        if dialog is None:
+            return
+        peer = getattr(dialog, "_lan_peer", None)
+        if peer is None or peer.peer_id != peer_id:
+            return
+        if getattr(dialog, "is_awaiting_reveal", False):
+            dialog.on_reveal_reply(agreed)
+
+    def _open_draw_guess(self, peer: LanPeer, name: str, drawing: dict) -> None:
+        """非模态打开猜词窗，避免阻塞事件循环：等待出题方确认揭晓时还要继续收消息。"""
+        previous = self._active_draw_guess
+        if previous is not None:
+            self._active_draw_guess = None
+            try:
+                previous.reject()
+            except RuntimeError:
+                pass
+
+        def request_reveal(answer_text: str) -> None:
+            # 揭晓答案需出题方确认：先用普通消息发请求，等对方同意/拒绝后再结束作答。
+            self._send_async(
+                peer,
+                "message",
+                f"{DRAW_GUESS_REVEAL_REQUEST_PREFIX}{answer_text}",
+                detail="draw_guess_reveal_request",
+            )
+
+        dialog = DrawGuessDialog(name, drawing, self.pet_window, on_reveal_request=request_reveal)
+        dialog.setModal(False)
+        dialog._lan_peer = peer
+        dialog._lan_peer_name = name
+        dialog.finished.connect(lambda _code=0, d=dialog: self._finish_draw_guess(d))
+        self._active_draw_guess = dialog
+        dialog.show()
+
+    def _finish_draw_guess(self, dialog) -> None:
+        if self._active_draw_guess is dialog:
+            self._active_draw_guess = None
+        peer = getattr(dialog, "_lan_peer", None)
+        solved, answer, _choice = dialog.result()
+        dialog.deleteLater()
+        if peer is None:
+            return
+        if solved:
+            self.pet_window.trigger_treat(
+                f"猜对啦！答案是「{answer}」～",
+                bubble_duration_ms=LAN_BUBBLE_DURATION_MS,
+                bubble_closable=True,
+            )
+        else:
+            self._notify(f"答案是「{answer}」～")
+        result_text = (
+            f"{DRAW_GUESS_RESULT_PREFIX}猜对啦：{answer}"
+            if solved
+            else f"{DRAW_GUESS_RESULT_PREFIX}没猜出来：{answer}"
+        )
+        self._send_async(peer, "message", result_text, detail="draw_guess_result")
+
     def _show_update_reminder(self, name: str, peer_version: str) -> None:
         """收到小伙伴的更新提醒：按双方版本号给出更具体的提示。"""
         local = __version__
@@ -319,8 +400,11 @@ class LanController(QObject):
         name = outcome.peer_name
         detail = outcome.detail or ""
         if outcome.accepted:
-            if outcome.action == "message" and outcome.detail == "draw_guess_result":
-                # 猜词结果已经有专门的庆祝/揭晓气泡，不再叠加「消息已发给」提示。
+            if outcome.action == "message" and outcome.detail in (
+                "draw_guess_result",
+                "draw_guess_reveal_reply",
+            ):
+                # 猜词结果/揭晓回复已经有专门的气泡，不再叠加「消息已发给」提示。
                 return
             if outcome.action == "treat":
                 detail = LAN_TREATS.get(detail, "小零食")
@@ -408,11 +492,31 @@ class LanController(QObject):
         self._send_async(peer, "prank", kind)
 
     def draw_guess(self, peer: LanPeer) -> None:
-        """弹出画板让本地作画，画完把谜底、选项与笔迹一起发给好友。"""
+        """弹出画板让本地作画（系统随机出题或自己出题），画完把谜底与笔迹一起发给好友。"""
         answer, options = random_draw_words()
         payload = DrawBoardDialog.get_drawing(answer, options, self.pet_window)
         if payload:
-            self._send_async(peer, "draw_guess", payload, detail=answer)
+            drawing = decode_draw_payload(payload)
+            detail = drawing["answer"] if drawing else answer
+            self._send_async(peer, "draw_guess", payload, detail=detail)
+
+    def draw_guess_multi(self) -> None:
+        """让多位在线小伙伴一起猜同一幅画：先勾选对象，画完同一份载荷发给每个人。"""
+        peers = self.peers()
+        if not peers:
+            self._notify("附近暂无小伙伴，等 TA 们来了再出题吧～")
+            return
+        targets = DrawTargetsDialog.ask(peers, self.pet_window)
+        if not targets:
+            return
+        answer, options = random_draw_words()
+        payload = DrawBoardDialog.get_drawing(answer, options, self.pet_window)
+        if not payload:
+            return
+        drawing = decode_draw_payload(payload)
+        detail = drawing["answer"] if drawing else answer
+        for target in targets:
+            self._send_async(target, "draw_guess", payload, detail=detail)
 
     def remind_update(self, peer: LanPeer) -> None:
         # 用旧版也原生支持的 message 动作发送，确保对方无需更新即可收到提醒。
@@ -562,6 +666,9 @@ class LanController(QObject):
                     remind.triggered.connect(lambda checked=False, p=peer: self.remind_update(p))
                     peer_menu.addAction(remind)
                     lan_menu.addMenu(peer_menu)
+                multi_draw = QAction("你画我猜（多人）", lan_menu)
+                multi_draw.triggered.connect(lambda checked=False: self.draw_guess_multi())
+                lan_menu.addAction(multi_draw)
             lan_menu.addSeparator()
             lan_menu.addAction("刷新小伙伴", self.refresh)
         lan_menu.addAction(f"我的昵称：{self.identity.display_name}…", self.edit_display_name)
