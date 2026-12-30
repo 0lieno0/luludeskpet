@@ -17,3 +17,6 @@ config/lan.json.tmp
 config/character_favorites.json
 config/character_favorites.json.tmp
 config/characters/
+# 本机个人设置（源码运行时写入），不进版本库、不打进安装包；示例见 config/settings.example.json
+config/settings.json
+config/settings.json.tmp
