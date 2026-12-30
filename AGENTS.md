@@ -17,14 +17,14 @@
 1. 解释器固定用 .venv\Scripts\python.exe，不要重复 pip install。
 2. 跑测试先只跑相关模块：set QT_QPA_PLATFORM=offscreen 后 python -m unittest tests.test_xxx；提交前才跑全量 python -m unittest discover -s tests。
 3. 不打包、不发版，除非我说「发版」。发版只走一条命令：python scripts/release.py --version 1.xx，不要手工跑 pyinstaller。
-4. push 尽量攒批：lulu 分支每次 push 都会触发 windows-latest CI，小改动先本地验证、合并成一两次 push。
+4. 所有改动先在本地进行并 commit 累积，不自动 push；我确认后把本地积累的提交统一 push 一次。lulu 分支每次 push 都会触发 windows-latest CI，攒批同时省 CI 次数。
 5. 查代码用 Grep/Glob 定位到文件再读，不要从上到下通读 40~60KB 的 pet_window.py / character_gallery.py。
 
 ## 四、红线（错了会返工）
 1. 在 lulu 分支上工作；新功能开 feat/xxx；不 force push、不改写历史。
 2. 版本号三处必须一致：VERSION、lulu_pet/__init__.py、pyproject.toml，由 release.py 统一改，不手改。
 3. 不提交 config/settings.json、config/lan.json、config/*_records.json、config/character_favorites.json（.gitignore 已覆盖，别加 -f）。
-4. git push 之前必须先问我并得到明确同意，不得自行推送（commit 可以）。push 失败时带参数重试：git -c http.curloptResolve="github.com:443:20.27.177.113" push。
+4. 未经我明确确认，禁止 git push；所有改动只留在本地 commit，等我确认后统一推送一次。push 失败时带参数重试：git -c http.curloptResolve="github.com:443:20.27.177.113" push。
 5. push 之后必须等 CI 结束并把最终结果回报给我，不能只说「已推送」。
 6. 禁止用「应该可以」「测试通过」当结论；必须贴实际执行的命令和输出末尾几行。
 7. 不确定的文件名 / API / 字段先问我或先 Grep 确认，禁止臆造。
