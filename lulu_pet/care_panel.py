@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 
 from .care import FOODS, STAT_KEYS, STAT_LABELS, CareEngine
 from .care_assets import load_icon
+from .dialog_drag import DraggableDialogMixin
 
 STAT_COLORS = {
     "hunger": "#F08A2C",
@@ -150,11 +151,13 @@ QLabel#foodHint {
 """
 
 
-class CarePanel(QWidget):
+class CarePanel(DraggableDialogMixin, QWidget):
     actionRequested = Signal(str, str)
+    closed = Signal()
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
+        self.init_drag_support()
         self.setWindowTitle("照顾噜噜")
         self.setWindowFlags(
             Qt.Tool
@@ -367,3 +370,7 @@ class CarePanel(QWidget):
             event.accept()
             return
         super().keyPressEvent(event)
+
+    def hideEvent(self, event):  # noqa: N802 - Qt override
+        super().hideEvent(event)
+        self.closed.emit()

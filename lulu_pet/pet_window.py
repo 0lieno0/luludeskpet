@@ -153,6 +153,7 @@ class PetWindow(QWidget):
         self._care_sleeping = False
         self._care_form_active = False
         self._care_panel: CarePanel | None = None
+        self._hovered = False
         self._particles: list[dict] = []
         self._bubble_frames: tuple[QPixmap, ...] = ()
         self._bubble_index = 0
@@ -320,6 +321,7 @@ class PetWindow(QWidget):
         if self._care_panel is None:
             panel = CarePanel()
             panel.actionRequested.connect(self._on_care_panel_action)
+            panel.closed.connect(self._on_care_panel_closed)
             self._care_panel = panel
         self._enter_care_form()
         self._care_panel.set_busy(bool(self._care_action))
@@ -328,6 +330,11 @@ class PetWindow(QWidget):
 
     def _on_care_panel_action(self, action: str, food_id: str) -> None:
         self.start_care_action(action, food_id or None)
+
+    def _on_care_panel_closed(self) -> None:
+        """退出照顾面板：结束当前养成动作，切回用户原来的形象。"""
+        if self._care_form_active or self._care_action:
+            self._leave_care_form()
 
     def start_care_action(self, action: str, food_id: str | None = None) -> bool:
         """触发一次养成互动：结算数值 → 播放 256 动作序列 → 播完回养成待机。"""
@@ -572,12 +579,26 @@ class PetWindow(QWidget):
             painter.setOpacity(max(0.0, 1.0 - age))
             painter.drawPixmap(int(x - particle["size"] / 2), int(y - particle["size"] / 2), pixmap)
             painter.restore()
-        if not self._sticker_active and not self._focus_active:
-            badge = self.care.badge(time.time())
-            if badge:
-                badge_pixmap = load_icon(f"badge_{badge}", 30)
-                if not badge_pixmap.isNull():
-                    painter.drawPixmap(4, 2, badge_pixmap)
+        if self._hover_badge():
+            badge_pixmap = load_icon(f"badge_{self._hover_badge()}", 30)
+            if not badge_pixmap.isNull():
+                painter.drawPixmap(4, 2, badge_pixmap)
+
+    def _hover_badge(self) -> str:
+        """头顶徽章只在鼠标移到形象上时显示。"""
+        if not self._hovered or self._sticker_active or self._focus_active:
+            return ""
+        return self.care.badge(time.time())
+
+    def enterEvent(self, event):  # noqa: N802 - Qt override
+        self._hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):  # noqa: N802 - Qt override
+        self._hovered = False
+        self.update()
+        super().leaveEvent(event)
 
     def trigger_poked(
         self,

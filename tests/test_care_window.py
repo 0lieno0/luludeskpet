@@ -5,7 +5,8 @@ from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+from PySide6.QtGui import QMouseEvent
 from PySide6.QtWidgets import QApplication
 
 from lulu_pet.assets import AssetManager
@@ -233,6 +234,40 @@ class CareWindowTests(unittest.TestCase):
             finally:
                 second.close()
 
+    def test_badge_only_shows_when_hovering_character(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            window, _ = make_window(tmp)
+            try:
+                window.care.state = CareState(hunger=50.0, clean=5.0, mood=50.0, energy=50.0, bond=0.0)
+                self.assertEqual(window._hover_badge(), "")
+
+                window._hovered = True
+                self.assertEqual(window._hover_badge(), "dirty")
+                window._hovered = False
+                self.assertEqual(window._hover_badge(), "")
+            finally:
+                window.close()
+
+    def test_closing_care_panel_restores_original_character(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            window, _ = make_window(tmp)
+            try:
+                window.open_care_panel()
+                self.assertTrue(window._care_form_active)
+                self.assertEqual(window._character_key, "care_idle")
+
+                self.assertTrue(window.start_care_action("bath"))
+                self.assertEqual(window._care_action, "bath")
+
+                window._care_panel.hide()
+
+                self.assertFalse(window._care_form_active)
+                self.assertIsNone(window._care_action)
+                self.assertEqual(window._character_key, "body")
+                self.assertEqual(window._character_assets["body"].name, "qq_lulu_12.gif")
+            finally:
+                window.close()
+
 
 class CarePanelTests(unittest.TestCase):
     @classmethod
@@ -269,6 +304,49 @@ class CarePanelTests(unittest.TestCase):
 
             panel.refresh(engine, now=1000.0 + 121.0)
             self.assertTrue(panel._action_buttons["bath"].isEnabled())
+        finally:
+            panel.close()
+
+    def test_panel_is_draggable_and_emits_closed_on_hide(self):
+        panel = CarePanel()
+        hits = []
+        panel.closed.connect(lambda: hits.append(True))
+        try:
+            panel.show()
+            panel.move(100, 100)
+            press = QMouseEvent(
+                QEvent.Type.MouseButtonPress,
+                QPointF(5, 5),
+                QPointF(150, 110),
+                Qt.LeftButton,
+                Qt.LeftButton,
+                Qt.NoModifier,
+            )
+            panel.mousePressEvent(press)
+            move = QMouseEvent(
+                QEvent.Type.MouseMove,
+                QPointF(55, 55),
+                QPointF(200, 160),
+                Qt.NoButton,
+                Qt.LeftButton,
+                Qt.NoModifier,
+            )
+            panel.mouseMoveEvent(move)
+            self.assertEqual(panel.pos(), QPoint(150, 150))
+
+            release = QMouseEvent(
+                QEvent.Type.MouseButtonRelease,
+                QPointF(55, 55),
+                QPointF(200, 160),
+                Qt.LeftButton,
+                Qt.NoButton,
+                Qt.NoModifier,
+            )
+            panel.mouseReleaseEvent(release)
+            self.assertIsNone(panel._drag_offset)
+
+            panel.hide()
+            self.assertEqual(hits, [True])
         finally:
             panel.close()
 
