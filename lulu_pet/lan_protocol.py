@@ -25,6 +25,7 @@ MAX_MOOD_LENGTH = 12
 MAX_MESSAGE_LENGTH = 60
 MAX_DRAW_GUESS_LENGTH = 12000
 MAX_DRAW_WORD_LENGTH = 12
+MAX_IDIOM_CHAIN_LENGTH = 12000
 MAX_DRAW_STROKES = 300
 MAX_DRAW_POINTS_PER_STROKE = 512
 # 画作超长时逐档增大容差做折线简化（0 表示不简化、原样保留）；只简化形状，不丢笔画、不截尾。
@@ -40,7 +41,7 @@ PROMPT_RATE_WINDOW_SECONDS = 30.0
 CONSENT_TIMEOUT_SECONDS = 35.0
 REQUEST_TIMEOUT_SECONDS = 40.0
 
-LAN_ACTIONS = ("poke", "message", "visit", "cat_toy", "treat", "prank", "draw_guess", "remind_update")
+LAN_ACTIONS = ("poke", "message", "visit", "cat_toy", "treat", "prank", "draw_guess", "remind_update", "idiom_chain", "idiom_sync")
 LAN_STATUSES = ("online", "focus", "rest")
 LAN_TREATS = {
     "milk_tea": "奶茶",
@@ -185,6 +186,14 @@ def clean_draw_guess_text(value: Any) -> str:
         return ""
     text = _CONTROL_CHARS.sub(" ", value)
     return text.encode("utf-8")[:MAX_DRAW_GUESS_LENGTH].decode("utf-8", "ignore").strip()
+
+
+def clean_idiom_chain_text(value: Any) -> str:
+    """成语接龙载荷（邀请设置或房间状态 JSON）：按 UTF-8 字节截断，保证整行不超限。"""
+    if not isinstance(value, str):
+        return ""
+    text = _CONTROL_CHARS.sub(" ", value)
+    return text.encode("utf-8")[:MAX_IDIOM_CHAIN_LENGTH].decode("utf-8", "ignore").strip()
 
 
 def _clean_stroke_points(stroke: dict) -> list[tuple[int, int]]:
@@ -395,13 +404,17 @@ def _action_text(action: str, value: Any) -> str:
         return clean_version(value)
     if action == "draw_guess":
         return clean_draw_guess_text(value)
+    if action in ("idiom_chain", "idiom_sync"):
+        return clean_idiom_chain_text(value)
     return ""
 
 
 def clean_request_text(action: str, value: Any) -> str:
-    """按动作选择请求 text 的清洗规则（普通消息最多 60 字，画作可达 MAX_DRAW_GUESS_LENGTH 字节）。"""
+    """按动作选择请求 text 的清洗规则（普通消息最多 60 字，画作/成语接龙可达对应上限字节）。"""
     if action == "draw_guess":
         return clean_draw_guess_text(value)
+    if action in ("idiom_chain", "idiom_sync"):
+        return clean_idiom_chain_text(value)
     return clean_text(value)
 
 
@@ -546,6 +559,8 @@ def parse_request(payload: Any) -> dict[str, Any] | None:
     if action == "message" and not text:
         return None
     if action == "draw_guess" and decode_draw_payload(text) is None:
+        return None
+    if action in ("idiom_chain", "idiom_sync") and not text:
         return None
     size = clean_character_size(payload.get("character_size")) if action == "visit" else 0
     digest = clean_character_sha256(payload.get("character_sha256")) if size else ""

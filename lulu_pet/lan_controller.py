@@ -18,6 +18,13 @@ from .draw_guess import (
     DrawTargetsDialog,
     random_draw_words,
 )
+from .idiom_chain import (
+    decode_sync_message,
+    encode_invite,
+    new_room_id,
+    parse_invite,
+)
+from .idiom_chain_dialog import IdiomChainDialog, IdiomChainTargetsDialog
 from .lan_dialogs import LanConsentDialog, LanMessageDialog, LanMoodDialog, LanNameDialog
 from .lan_guest import LanGuestWindow
 from .lan_protocol import (
@@ -60,7 +67,7 @@ DRAW_GUESS_REVEAL_REQUEST_PREFIX = f"{DRAW_GUESS_RESULT_PREFIX}请求揭晓："
 DRAW_GUESS_REVEAL_ACCEPT_PREFIX = f"{DRAW_GUESS_RESULT_PREFIX}同意揭晓："
 DRAW_GUESS_REVEAL_DECLINE_PREFIX = f"{DRAW_GUESS_RESULT_PREFIX}拒绝揭晓："
 AUTO_ACCEPT_ACTIONS = frozenset(
-    {"poke", "message", "cat_toy", "treat", "prank", "draw_guess", "remind_update"}
+    {"poke", "message", "cat_toy", "treat", "prank", "draw_guess", "remind_update", "idiom_sync"}
 )
 OUTCOME_TEXT = {
     "poke": "已戳了戳「{name}」",
@@ -71,6 +78,7 @@ OUTCOME_TEXT = {
     "remind_update": "已提醒「{name}」更新版本",
     "message": "消息已发给「{name}」",
     "visit": "「{name}」欢迎你的噜噜去串门，已经出发啦～",
+    "idiom_chain": "已邀请「{name}」参加成语接龙",
 }
 
 
@@ -96,6 +104,9 @@ class LanController(QObject):
         self._last_character = ""
         self._last_scale: int | None = None
         self._active_draw_guess = None
+        self._active_idiom_chain = None
+        self._active_idiom_peers: dict[str, LanPeer] = {}
+        self._dismissed_idiom_rooms: set[str] = set()
 
         if self._owns_service:
             self._start_service()
@@ -220,6 +231,14 @@ class LanController(QObject):
             self.service.respond(request.request_id, True, "accepted")
             self._apply_incoming(request)
             return
+        if request.action == "idiom_chain":
+            invite = parse_invite(request.text)
+            if invite is None:
+                self.service.respond(request.request_id, False, "invalid")
+                return
+            if self._active_idiom_chain is not None:
+                self.service.respond(request.request_id, False, "busy")
+                return
         self._busy = True
         try:
             accepted = LanConsentDialog.ask(
@@ -271,6 +290,12 @@ class LanController(QObject):
             if drawing is None:
                 return
             self._open_draw_guess(request.peer, name, drawing)
+        elif request.action == "idiom_chain":
+            invite = parse_invite(request.text)
+            if invite is not None:
+                self._open_idiom_chain_guest(request.peer, name, invite)
+        elif request.action == "idiom_sync":
+            self._handle_idiom_sync(request.peer, request.text)
         elif request.action == "remind_update":
             self._show_update_reminder(name, request.text)
         elif request.action == "message":
@@ -399,6 +424,18 @@ class LanController(QObject):
     def _handle_outcome(self, outcome: LanOutcome) -> None:
         name = outcome.peer_name
         detail = outcome.detail or ""
+        if outcome.action == "idiom_sync":
+            # 对局状态同步不冒泡提示，避免每一手都刷屏。
+            return
+        if outcome.action == "idiom_chain":
+            dialog = self._active_idiom_chain
+            if (
+                dialog is not None
+                and getattr(dialog, "role", "") == "host"
+                and outcome.peer_id
+            ):
+                dialog.handle_invite_outcome(outcome.peer_id, outcome.accepted, outcome.reason)
+            return
         if outcome.accepted:
             if outcome.action == "message" and outcome.detail in (
                 "draw_guess_result",
@@ -518,6 +555,112 @@ class LanController(QObject):
         for target in targets:
             self._send_async(target, "draw_guess", payload, detail=detail)
 
+    def idiom_chain_multi(self) -> None:
+        """发起多人成语接龙：邀请多位在线小伙伴，房主本地权威计分和同步回合。"""
+        if self._active_idiom_chain is not None:
+            self._notify("已经有一个成语接龙房间在进行中啦～")
+            return
+        peers = self.peers()
+        if not peers:
+            self._notify("附近暂无小伙伴，等 TA 们来了再开局吧～")
+            return
+        choice = IdiomChainTargetsDialog.ask(peers, self.pet_window)
+        if not choice:
+            return
+        targets, mode, seconds = choice
+        if not targets:
+            return
+        room_id = new_room_id()
+        dialog = IdiomChainDialog(
+            role="host",
+            local_id=self.identity.peer_id,
+            local_name=self.identity.display_name,
+            room_id=room_id,
+            mode=mode,
+            turn_seconds=seconds,
+            parent=self.pet_window,
+        )
+        dialog.setModal(False)
+        self._active_idiom_chain = dialog
+        self._active_idiom_peers = {peer.peer_id: peer for peer in targets}
+        dialog.sync_requested.connect(self._send_idiom_sync)
+        dialog.finished.connect(lambda _code=0, d=dialog: self._finish_idiom_chain(d))
+        for peer in targets:
+            dialog.add_invite_target(peer.peer_id, peer.name)
+        dialog.show()
+        self._remove_native_artifacts(dialog)
+        payload = encode_invite(room_id, mode, seconds)
+        for peer in targets:
+            self._send_async(peer, "idiom_chain", payload, detail="")
+
+    def _send_idiom_sync(self, peer_id: str, payload: str) -> None:
+        peer = self._active_idiom_peers.get(peer_id)
+        if peer is None and self.service is not None:
+            for candidate in self.peers():
+                if candidate.peer_id == peer_id:
+                    peer = candidate
+                    break
+        if peer is None:
+            return
+        self._send_async(peer, "idiom_sync", payload, detail="idiom_sync")
+
+    def _open_idiom_chain_guest(self, host_peer: LanPeer, name: str, invite: dict) -> None:
+        if invite["room"] in self._dismissed_idiom_rooms:
+            self._dismissed_idiom_rooms.discard(invite["room"])
+            self._notify(f"「{name}」已经解散了这局成语接龙，邀请已失效")
+            return
+        previous = self._active_idiom_chain
+        if previous is not None:
+            return
+        dialog = IdiomChainDialog(
+            role="guest",
+            local_id=self.identity.peer_id,
+            local_name=self.identity.display_name,
+            room_id=invite["room"],
+            mode=invite["mode"],
+            turn_seconds=invite["sec"],
+            host_id=host_peer.peer_id,
+            host_name=name,
+            parent=self.pet_window,
+        )
+        dialog.setModal(False)
+        self._active_idiom_chain = dialog
+        self._active_idiom_peers = {host_peer.peer_id: host_peer}
+        dialog.sync_requested.connect(self._send_idiom_sync)
+        dialog.finished.connect(lambda _code=0, d=dialog: self._finish_idiom_chain(d))
+        dialog.show()
+        self._remove_native_artifacts(dialog)
+        self._notify(f"已加入「{name}」的成语接龙房间，等房主开始～")
+
+    def _handle_idiom_sync(self, peer: LanPeer, text: str) -> None:
+        dialog = self._active_idiom_chain
+        payload = decode_sync_message(text)
+        if payload is None:
+            return
+        if dialog is None:
+            if payload.get("kind") == "cancel":
+                # 房主在邀请还没被点同意前就解散了房间：先记下，稍后同意邀请时直接拒绝打开房间。
+                room = payload.get("room")
+                if isinstance(room, str) and room:
+                    self._dismissed_idiom_rooms.add(room)
+                    if len(self._dismissed_idiom_rooms) > 64:
+                        self._dismissed_idiom_rooms.clear()
+            return
+        if getattr(dialog, "role", "") == "guest":
+            if peer.peer_id == dialog.host_id:
+                dialog.handle_sync_message(payload)
+        elif peer.peer_id in self._active_idiom_peers:
+            dialog.handle_guest_message(peer.peer_id, payload)
+
+    def _finish_idiom_chain(self, dialog) -> None:
+        if self._active_idiom_chain is dialog:
+            self._active_idiom_chain = None
+            self._active_idiom_peers = {}
+        try:
+            dialog.deleteLater()
+        except RuntimeError:
+            pass
+
     def remind_update(self, peer: LanPeer) -> None:
         # 用旧版也原生支持的 message 动作发送，确保对方无需更新即可收到提醒。
         self._send_async(peer, "message", REMIND_UPDATE_TEXT, detail="remind_update")
@@ -558,6 +701,7 @@ class LanController(QObject):
                 accepted=bool(accepted),
                 reason=str(reason or ""),
                 detail=outcome_detail,
+                peer_id=peer.peer_id,
             )
             service.events.put(("outcome", outcome))
 
@@ -669,6 +813,9 @@ class LanController(QObject):
                 multi_draw = QAction("你画我猜（多人）", lan_menu)
                 multi_draw.triggered.connect(lambda checked=False: self.draw_guess_multi())
                 lan_menu.addAction(multi_draw)
+                idiom_chain = QAction("成语接龙（多人）", lan_menu)
+                idiom_chain.triggered.connect(lambda checked=False: self.idiom_chain_multi())
+                lan_menu.addAction(idiom_chain)
             lan_menu.addSeparator()
             lan_menu.addAction("刷新小伙伴", self.refresh)
         lan_menu.addAction(f"我的昵称：{self.identity.display_name}…", self.edit_display_name)
@@ -678,6 +825,15 @@ class LanController(QObject):
 
     def stop(self) -> None:
         self._timer.stop()
+        idiom_dialog = self._active_idiom_chain
+        self._active_idiom_chain = None
+        self._active_idiom_peers = {}
+        if idiom_dialog is not None:
+            try:
+                idiom_dialog._timer.stop()
+                idiom_dialog.deleteLater()
+            except Exception:  # noqa: BLE001
+                pass
         for guest in list(self._guests):
             try:
                 guest.close()

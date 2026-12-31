@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
 )
 
 from .dialog_drag import DraggableDialogMixin
+from .idiom_chain import invite_summary, parse_invite
 from .lan_protocol import MAX_MESSAGE_LENGTH, MAX_MOOD_LENGTH, MAX_NAME_LENGTH, clean_mood, clean_text
 
 
@@ -128,6 +129,8 @@ CONSENT_TEXT = {
     "treat": "「{name}」想投喂你一份小零食",
     "prank": "「{name}」想对你恶作剧一下",
     "remind_update": "「{name}」提醒你更新版本",
+    "idiom_chain": "「{name}」邀请你一起玩成语接龙",
+    "idiom_sync": "「{name}」发来了成语接龙对局消息",
 }
 
 MOOD_PRESETS = ("摸鱼中", "干饭中", "别烦我")
@@ -195,6 +198,9 @@ class LanConsentDialog(_LanDialogBase):
         self.quote_label: QLabel | None = None
         self.body.addWidget(self.hint_label)
         quote_text = clean_text(text) if self.action == "message" else ""
+        if self.action == "idiom_chain":
+            invite = parse_invite(text)
+            quote_text = invite_summary(invite) if invite else ""
         if quote_text:
             self.quote_label = QLabel(quote_text, self)
             self.quote_label.setObjectName("quoteLabel")

@@ -65,6 +65,7 @@ class LanOutcome:
     accepted: bool
     reason: str
     detail: str = ""
+    peer_id: str = ""
 
 
 class _PendingResponse:
@@ -403,7 +404,8 @@ class LanService:
             request_id = request["request_id"]
             peer_id = request["peer_id"]
             now = time.monotonic()
-            if not self._allow_prompt(peer_id, now):
+            # 成语接龙房间状态同步是自动收下的对局消息，回合频繁时不能按普通互动 4 次/30 秒限流。
+            if request["action"] != "idiom_sync" and not self._allow_prompt(peer_id, now):
                 conn.sendall(encode_line(build_response(request_id, False, "rate_limited")))
                 return
             with self._lock:
