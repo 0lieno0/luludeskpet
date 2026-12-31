@@ -2,6 +2,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -11,6 +12,7 @@ from PySide6.QtWidgets import QApplication
 
 from lulu_pet.assets import AssetManager
 from lulu_pet.controller import PetController
+from lulu_pet.dialog_drag import DraggableDialogMixin
 from lulu_pet.games.lulu_2048 import Direction, Lulu2048Window
 from lulu_pet.models import PetSettings
 from lulu_pet.pet_window import PetWindow
@@ -251,6 +253,20 @@ class Lulu2048GameTests(unittest.TestCase):
 
             self.assertFalse(flags & Qt.WindowStaysOnTopHint)
             self.assertEqual(window.windowType(), Qt.Window)
+        finally:
+            window.close()
+
+    def test_compact_draggable_window_has_minimize_to_taskbar_button(self):
+        window = Lulu2048Window(seed=1)
+        try:
+            self.assertLessEqual(window.width(), 440)
+            self.assertLessEqual(window.height(), 580)
+            self.assertIsInstance(window, DraggableDialogMixin)
+            self.assertEqual(window._minimize_button.text(), "\u2014")
+            self.assertIn("最小化", window._minimize_button.toolTip())
+            with mock.patch.object(window, "showMinimized") as show_minimized:
+                window._minimize_button.click()
+                show_minimized.assert_called_once_with()
         finally:
             window.close()
 

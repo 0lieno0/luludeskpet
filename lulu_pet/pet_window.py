@@ -117,7 +117,7 @@ TREAT_HOP_HEIGHT = 18
 CARE_PARTICLES = ("particle_heart", "particle_star", "particle_confetti", "particle_note", "particle_orange")
 PRANK_DURATION_MS = int(PRANK_DURATION_SECONDS * 1000)
 PRANK_KINDS = tuple(LAN_PRANKS)
-LULU_2048_WINDOW_SIZE = (680, 620)
+LULU_2048_WINDOW_SIZE = (420, 552)
 CHARACTER_SIZE_PRESETS = (
     ("迷你", 60),
     ("小", 80),
