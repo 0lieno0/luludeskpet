@@ -1519,6 +1519,7 @@ class IdiomGame:
         self.winner_id = ""
         self.end_reason = ""
         self.last_event = ""
+        self.pending: dict | None = None
         self._rng = rng or random.Random()
 
     # ------------------------------------------------------------------ setup
@@ -1596,43 +1597,24 @@ class IdiomGame:
             return f"请用「{entry.last_char}」字开头接龙"
         return f"请用和「{entry.last_char}」（{entry.last_pinyin}）同音的字开头接龙"
 
-    def _advance_turn(self) -> bool:
+    def _next_alive_index(self, from_index: int) -> int:
         total = len(self.players)
         for step in range(1, total + 1):
-            idx = (self.turn_index + step) % total
+            idx = (from_index + step) % total
             candidate = self.players[idx]
             if candidate.alive and not candidate.left:
-                self.turn_index = idx
-                return True
-        return False
+                return idx
+        return -1
 
-    def _pick_replacement(self) -> str:
-        """当前成语无解时换一个未用过且有下文的成语；没有可用词时返回空串。"""
-        if not self.used:
-            return ""
-        unused = [entry.word for entry in IDIOM_BANK if entry.word not in self.used]
-        if not unused:
-            return ""
-        for word in unused:
-            if available_idioms(word, self.used | {word}, self.mode, limit=1):
-                return word
-        return unused[0]
-
-    def _ensure_continuation(self) -> str:
-        if available_idioms(self.current_idiom, self.used, self.mode, limit=1):
-            return ""
-        replacement = self._pick_replacement()
-        if not replacement:
-            self._finish_by_score("deck_empty")
-            return ""
-        self.current_idiom = replacement
-        self._mark_used(replacement)
-        self.chain.append(
-            {"word": replacement, "peer_id": "", "name": "换题", "gain": 0, "kind": "swap"}
-        )
-        return replacement
+    def _advance_turn(self) -> bool:
+        idx = self._next_alive_index(self.turn_index)
+        if idx < 0:
+            return False
+        self.turn_index = idx
+        return True
 
     def _finish_last_alive(self) -> None:
+        self.pending = None
         self.status = "ended"
         self.end_reason = "last_alive"
         alive = self.alive_players
@@ -1645,6 +1627,7 @@ class IdiomGame:
         self.last_event = f"{self.last_event}；{suffix}" if self.last_event else suffix
 
     def _finish_by_score(self, reason: str) -> None:
+        self.pending = None
         self.status = "ended"
         self.end_reason = reason
         ranked = self._ranked_players()
@@ -1678,7 +1661,7 @@ class IdiomGame:
 
     # ------------------------------------------------------------------ actions
     def submit(self, peer_id: str, text: str) -> dict:
-        """处理当前玩家提交的答案；返回结果字典（counted 表示是否消耗了本轮）。"""
+        """接收当前玩家的答案并交给下一位存活玩家判断，不做词库和接龙关系自动校验。"""
         if self.status != "playing":
             return {
                 "ok": False,
@@ -1689,6 +1672,19 @@ class IdiomGame:
                 "eliminated": False,
                 "ended": True,
                 "auto_swap": "",
+                "pending": None,
+            }
+        if self.pending is not None:
+            return {
+                "ok": False,
+                "counted": False,
+                "reason": "judging",
+                "message": "上一位的答案还在等待判断哦",
+                "gain": 0,
+                "eliminated": False,
+                "ended": False,
+                "auto_swap": "",
+                "pending": dict(self.pending),
             }
         player = self.current_player
         if player.peer_id != peer_id or not player.alive or player.left:
@@ -1701,6 +1697,7 @@ class IdiomGame:
                 "eliminated": False,
                 "ended": False,
                 "auto_swap": "",
+                "pending": None,
             }
         answer = normalize_answer(text)
         if not answer:
@@ -1713,72 +1710,149 @@ class IdiomGame:
                 "eliminated": False,
                 "ended": False,
                 "auto_swap": "",
+                "pending": None,
             }
         if len(answer) != IDIOM_LENGTH or not all("\u4e00" <= ch <= "\u9fff" for ch in answer):
-            return self._wrong_answer(player, "需要输入四字成语")
-        if answer not in IDIOM_INDEX:
-            return self._wrong_answer(player, "词库里没有这个成语")
-        if answer in self.used:
-            return self._wrong_answer(player, "这个成语本局已经用过啦")
-        if not idiom_chains(self.current_idiom, answer, self.mode):
-            prev = IDIOM_INDEX[self.current_idiom]
-            if self.mode == MODE_EXACT:
-                return self._wrong_answer(player, f"首字必须是「{prev.last_char}」")
-            return self._wrong_answer(
-                player,
-                f"首字要和「{prev.last_char}」（{prev.last_pinyin}）同音或同字",
-            )
-
-        base = 1
-        bonus = 1 if player.combo >= 1 else 0
-        gain = base + bonus
-        player.combo += 1
-        player.max_combo = max(player.max_combo, player.combo)
-        player.correct_count += 1
-        player.score += gain
-        self._mark_used(answer)
-        self.chain.append(
-            {
-                "word": answer,
-                "peer_id": player.peer_id,
-                "name": player.name,
-                "gain": gain,
-                "kind": "answer",
+            return {
+                "ok": False,
+                "counted": False,
+                "reason": "invalid",
+                "message": "请提交四字成语（4 个汉字）",
+                "gain": 0,
+                "eliminated": False,
+                "ended": False,
+                "auto_swap": "",
+                "pending": None,
             }
-        )
-        self.current_idiom = answer
-        message = f"「{player.name}」接上了「{answer}」！+{gain} 分"
-        if bonus:
-            message += "（连击加分）"
-        self.last_event = message
+        judge_index = self._next_alive_index(self.turn_index)
+        if judge_index < 0:
+            return {
+                "ok": False,
+                "counted": False,
+                "reason": "no_judge",
+                "message": "没有可以判断的下一位玩家",
+                "gain": 0,
+                "eliminated": False,
+                "ended": False,
+                "auto_swap": "",
+                "pending": None,
+            }
+        judge = self.players[judge_index]
+        self.turn_index = judge_index
         self.turn_number += 1
-        self._advance_turn()
-        swap = self._ensure_continuation()
-        if self.status == "ended":
-            result_message = self.last_event
-        else:
-            if swap:
-                message += f"；暂无可接成语，自动换题：{swap}"
-                self.last_event = message
-            result_message = message
+        self.pending = {
+            "word": answer,
+            "peer_id": player.peer_id,
+            "name": player.name,
+            "judge_id": judge.peer_id,
+            "judge_name": judge.name,
+        }
+        message = f"「{player.name}」提交了「{answer}」，请「{judge.name}」判断是否正确"
+        self.last_event = message
         return {
             "ok": True,
             "counted": True,
-            "reason": "ok",
-            "message": result_message,
-            "gain": gain,
+            "reason": "pending",
+            "message": message,
+            "gain": 0,
             "eliminated": False,
-            "ended": self.status == "ended",
-            "auto_swap": swap,
+            "ended": False,
+            "auto_swap": "",
+            "pending": dict(self.pending),
         }
 
-    def _wrong_answer(self, player: PlayerState, reason: str) -> dict:
-        player.hearts = max(0, player.hearts - 1)
-        player.combo = 0
-        eliminated = player.hearts <= 0
+    def judge(self, judge_id: str, correct: bool) -> dict:
+        """由下一位存活玩家判断上一条提交是否正确。"""
+        if self.status != "playing":
+            return {
+                "handled": False,
+                "ok": False,
+                "correct": False,
+                "reason": "ended",
+                "message": "本局已经结束啦",
+                "gain": 0,
+                "eliminated": False,
+                "ended": True,
+            }
+        pending = self.pending
+        if pending is None:
+            return {
+                "handled": False,
+                "ok": False,
+                "correct": False,
+                "reason": "no_pending",
+                "message": "现在没有待判断的答案",
+                "gain": 0,
+                "eliminated": False,
+                "ended": False,
+            }
+        if judge_id != pending.get("judge_id"):
+            return {
+                "handled": False,
+                "ok": False,
+                "correct": False,
+                "reason": "not_judge",
+                "message": "还没轮到你判断哦",
+                "gain": 0,
+                "eliminated": False,
+                "ended": False,
+            }
+        submitter = self.player(pending.get("peer_id", ""))
+        judge = self.player(pending.get("judge_id", ""))
+        if submitter is None or judge is None or submitter.left or not submitter.alive or judge.left or not judge.alive:
+            self.pending = None
+            return {
+                "handled": False,
+                "ok": False,
+                "correct": False,
+                "reason": "invalid_pending",
+                "message": "待判断的玩家已不在房间",
+                "gain": 0,
+                "eliminated": False,
+                "ended": self.status == "ended",
+            }
+        answer = pending["word"]
+        self.pending = None
+        if correct:
+            base = 1
+            bonus = 1 if submitter.combo >= 1 else 0
+            gain = base + bonus
+            submitter.combo += 1
+            submitter.max_combo = max(submitter.max_combo, submitter.combo)
+            submitter.correct_count += 1
+            submitter.score += gain
+            self._mark_used(answer)
+            self.chain.append(
+                {
+                    "word": answer,
+                    "peer_id": submitter.peer_id,
+                    "name": submitter.name,
+                    "gain": gain,
+                    "kind": "answer",
+                }
+            )
+            self.current_idiom = answer
+            message = f"「{judge.name}」判定「{submitter.name}」的「{answer}」接对了！+{gain} 分"
+            if bonus:
+                message += "（连击加分）"
+            self.last_event = message
+            self.turn_number += 1
+            return {
+                "handled": True,
+                "ok": True,
+                "correct": True,
+                "reason": "ok",
+                "message": message,
+                "gain": gain,
+                "eliminated": False,
+                "ended": False,
+            }
+        submitter.hearts = max(0, submitter.hearts - 1)
+        submitter.combo = 0
+        eliminated = submitter.hearts <= 0
         if eliminated:
-            player.alive = False
-        message = f"「{player.name}」答错了：{reason}，扣 1 心"
+            submitter.alive = False
+        message = f"「{judge.name}」判定「{submitter.name}」的「{answer}」接错了，扣 1 心"
         if eliminated:
             message += "，出局了"
         self.last_event = message
@@ -1788,22 +1862,37 @@ class IdiomGame:
             self._finish_last_alive()
             ended = True
             message = self.last_event
-        else:
-            self._advance_turn()
         return {
+            "handled": True,
             "ok": False,
-            "counted": True,
+            "correct": False,
             "reason": "wrong",
             "message": message,
             "gain": 0,
             "eliminated": eliminated,
             "ended": ended,
-            "auto_swap": "",
         }
 
     def handle_timeout(self, peer_id: str | None = None) -> dict:
         if self.status != "playing":
             return {"handled": False, "ended": True, "message": "本局已经结束啦"}
+        if self.pending is not None:
+            pending = dict(self.pending)
+            judge_id = pending["judge_id"]
+            if peer_id is not None and peer_id != judge_id:
+                return {"handled": False, "ended": False, "message": ""}
+            result = self.judge(judge_id, True)
+            if not result.get("handled"):
+                return {"handled": False, "ended": result.get("ended", False), "message": result.get("message", "")}
+            message = (
+                f"「{pending['judge_name']}」判断超时，默认算「{pending['name']}」的"
+                f"「{pending['word']}」接对了！+{result.get('gain', 0)} 分"
+            )
+            if "连击加分" in result.get("message", ""):
+                message += "（连击加分）"
+            self.last_event = message
+            result["message"] = message
+            return result
         player = self.current_player
         if peer_id is not None and peer_id != player.peer_id:
             return {"handled": False, "ended": False, "message": ""}
@@ -1838,10 +1927,47 @@ class IdiomGame:
         if player is None or player.left:
             return {"handled": False, "ended": False, "message": ""}
         was_current = player is self.current_player
+        pending = self.pending
         player.left = True
         player.alive = False
         player.hearts = 0
         player.combo = 0
+        if pending is not None:
+            if peer_id == pending.get("peer_id"):
+                self.pending = None
+                self.last_event = f"「{player.name}」退出了房间，提交的答案作废"
+                self.turn_number += 1
+                if self.alive_count <= 1:
+                    self._finish_last_alive()
+                    return {"handled": True, "ended": True, "message": self.last_event}
+                return {"handled": True, "ended": False, "message": self.last_event}
+            if peer_id == pending.get("judge_id"):
+                if self.alive_count <= 1:
+                    self.pending = None
+                    self._finish_last_alive()
+                    return {"handled": True, "ended": True, "message": self.last_event}
+                new_judge = None
+                total = len(self.players)
+                for step in range(1, total + 1):
+                    idx = (self.turn_index + step) % total
+                    candidate = self.players[idx]
+                    if (
+                        candidate.alive
+                        and not candidate.left
+                        and candidate.peer_id != pending.get("peer_id")
+                    ):
+                        self.turn_index = idx
+                        new_judge = candidate
+                        break
+                if new_judge is None:
+                    self.pending = None
+                    self._finish_last_alive()
+                    return {"handled": True, "ended": True, "message": self.last_event}
+                self.pending["judge_id"] = new_judge.peer_id
+                self.pending["judge_name"] = new_judge.name
+                self.last_event = f"「{player.name}」退出了房间，改由「{new_judge.name}」判断"
+                self.turn_number += 1
+                return {"handled": True, "ended": False, "message": self.last_event}
         self.last_event = f"「{player.name}」退出了房间"
         if was_current:
             self.turn_number += 1
@@ -1883,6 +2009,7 @@ class IdiomGame:
             "winner": self.winner_id,
             "end_reason": self.end_reason,
             "event": self.last_event,
+            "pending": dict(self.pending) if self.pending and self.status == "playing" else None,
         }
 
     @classmethod
@@ -1911,6 +2038,7 @@ class IdiomGame:
         game.winner_id = normalized["winner"]
         game.end_reason = normalized["end_reason"]
         game.last_event = normalized["event"]
+        game.pending = dict(normalized["pending"]) if normalized.get("pending") else None
         return game
 
 
@@ -1958,6 +2086,14 @@ def encode_answer(room_id: str, text: str) -> str:
     answer = normalize_answer(text)[:16]
     return json.dumps(
         {"kind": "answer", "room": room_id, "text": answer},
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+
+
+def encode_judge(room_id: str, correct: bool) -> str:
+    return json.dumps(
+        {"kind": "judge", "room": room_id, "correct": bool(correct)},
         ensure_ascii=False,
         separators=(",", ":"),
     )
@@ -2033,6 +2169,31 @@ def normalize_state(data) -> dict | None:
     winner = winner if isinstance(winner, str) else ""
     end_reason = data.get("end_reason")
     end_reason = end_reason if isinstance(end_reason, str) else ""
+    pending = None
+    raw_pending = data.get("pending")
+    if status == "playing" and isinstance(raw_pending, dict):
+        pending_word = normalize_answer(raw_pending.get("word"))
+        pending_peer = raw_pending.get("peer_id")
+        pending_judge = raw_pending.get("judge_id")
+        player_ids = {item["id"] for item in players}
+        if (
+            len(pending_word) == IDIOM_LENGTH
+            and all("\u4e00" <= ch <= "\u9fff" for ch in pending_word)
+            and isinstance(pending_peer, str)
+            and isinstance(pending_judge, str)
+            and pending_peer in player_ids
+            and pending_judge in player_ids
+            and pending_peer != pending_judge
+        ):
+            submitter = next(item for item in players if item["id"] == pending_peer)
+            judge = next(item for item in players if item["id"] == pending_judge)
+            pending = {
+                "word": pending_word,
+                "peer_id": pending_peer,
+                "name": str(raw_pending.get("name", "") or submitter["name"])[:32],
+                "judge_id": pending_judge,
+                "judge_name": str(raw_pending.get("judge_name", "") or judge["name"])[:32],
+            }
     return {
         "kind": "state",
         "room": room,
@@ -2049,6 +2210,7 @@ def normalize_state(data) -> dict | None:
         "winner": winner,
         "end_reason": end_reason,
         "event": event,
+        "pending": pending,
     }
 
 
@@ -2070,6 +2232,12 @@ def decode_sync_message(text) -> dict | None:
         if not valid_room_id(room) or not answer:
             return None
         return {"kind": "answer", "room": room, "text": answer[:16]}
+    if kind == "judge":
+        room = data.get("room")
+        correct = data.get("correct")
+        if not valid_room_id(room) or not isinstance(correct, bool):
+            return None
+        return {"kind": "judge", "room": room, "correct": correct}
     if kind in ("leave", "cancel"):
         room = data.get("room")
         if not valid_room_id(room):

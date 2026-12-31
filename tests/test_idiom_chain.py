@@ -28,6 +28,7 @@ from lulu_pet.idiom_chain import (
     encode_answer,
     encode_cancel,
     encode_invite,
+    encode_judge,
     encode_leave,
     encode_sync_state,
     hint_chars,
@@ -119,64 +120,163 @@ class IdiomGameTests(unittest.TestCase):
         self.assertEqual(game.current_player.peer_id, HOST)
         result = game.submit(HOST, "成千上万")
         self.assertTrue(result["ok"])
-        self.assertEqual(result["gain"], 1)
+        self.assertEqual(result["reason"], "pending")
+        self.assertEqual(result["gain"], 0)
+        self.assertEqual(game.players[0].score, 0)
+        self.assertEqual(game.current_idiom, "心想事成")
+        self.assertEqual(game.current_player.peer_id, GUEST)
+        self.assertEqual(game.pending["word"], "成千上万")
+        self.assertEqual(game.pending["judge_id"], GUEST)
+
+        judged = game.judge(GUEST, True)
+        self.assertTrue(judged["handled"])
+        self.assertTrue(judged["ok"])
+        self.assertEqual(judged["gain"], 1)
         self.assertEqual(game.players[0].score, 1)
         self.assertEqual(game.players[0].combo, 1)
-        self.assertEqual(game.current_player.peer_id, GUEST)
+        self.assertEqual(game.players[0].max_combo, 1)
+        self.assertEqual(game.players[0].correct_count, 1)
         self.assertEqual(game.current_idiom, "成千上万")
+        self.assertEqual(game.current_player.peer_id, GUEST)
+        self.assertIsNone(game.pending)
+        self.assertIn("成千上万", game.used_order)
+        self.assertIn("成千上万", game.chain[-1]["word"])
+
         result = game.submit(GUEST, "万紫千红")
         self.assertTrue(result["ok"])
+        self.assertEqual(game.pending["judge_id"], HOST)
+        judged = game.judge(HOST, True)
+        self.assertTrue(judged["ok"])
         self.assertEqual(game.players[1].score, 1)
         self.assertEqual(game.current_player.peer_id, HOST)
+
         result = game.submit(HOST, "红红火火")
         self.assertTrue(result["ok"])
-        self.assertEqual(result["gain"], 2)
+        judged = game.judge(GUEST, True)
+        self.assertTrue(judged["ok"])
+        self.assertEqual(judged["gain"], 2)
         self.assertEqual(game.players[0].score, 3)
         self.assertEqual(game.players[0].max_combo, 2)
-        self.assertIn("连击加分", result["message"])
+        self.assertIn("连击加分", judged["message"])
         self.assertIn("红红火火", game.used_order)
         self.assertEqual(game.players[0].correct_count, 2)
 
-    def test_wrong_answer_loses_heart_resets_combo_and_passes_turn(self):
+    def test_wrong_judgement_loses_heart_resets_combo_and_passes_turn(self):
         game = self._start(2)
         result = game.submit(HOST, "万紫千红")
-        self.assertFalse(result["ok"])
+        self.assertTrue(result["ok"])
         self.assertTrue(result["counted"])
-        self.assertIn("扣 1 心", result["message"])
+        self.assertEqual(game.pending["word"], "万紫千红")
+        judged = game.judge(GUEST, False)
+        self.assertTrue(judged["handled"])
+        self.assertFalse(judged["ok"])
+        self.assertIn("扣 1 心", judged["message"])
         self.assertEqual(game.players[0].hearts, 2)
         self.assertTrue(game.players[0].alive)
         self.assertEqual(game.players[0].combo, 0)
+        self.assertEqual(game.players[0].score, 0)
         self.assertEqual(game.current_player.peer_id, GUEST)
         self.assertEqual(game.current_idiom, "心想事成")
+        self.assertIsNone(game.pending)
+        self.assertNotIn("万紫千红", game.used)
         result = game.submit(HOST, "成千上万")
         self.assertFalse(result["counted"])
         self.assertEqual(result["reason"], "not_your_turn")
         result = game.submit(GUEST, "四个汉字")
-        self.assertFalse(result["ok"])
-        self.assertTrue(result["counted"])
-        self.assertEqual(game.players[1].hearts, 2)
-
-    def test_repeated_idiom_is_rejected_as_wrong(self):
-        game = self._start(2)
-        game.submit(HOST, "成千上万")
-        # 本局已经用过的词，即使提交也直接判「用过」并扣心换人
-        result = game.submit(GUEST, "心想事成")
-        self.assertFalse(result["ok"])
-        self.assertTrue(result["counted"])
-        self.assertIn("已经用过", result["message"])
+        self.assertTrue(result["ok"])
+        judged = game.judge(HOST, False)
+        self.assertFalse(judged["ok"])
         self.assertEqual(game.players[1].hearts, 2)
         self.assertEqual(game.current_player.peer_id, HOST)
 
-    def test_exact_mode_rejects_homophone_but_accepts_same_char(self):
+    def test_repeated_idiom_is_left_for_next_player_to_judge(self):
+        game = self._start(2)
+        game.submit(HOST, "成千上万")
+        game.judge(GUEST, True)
+        # 自动不再因重复词直接扣心；下一位玩家判定错误后才扣心
+        result = game.submit(GUEST, "心想事成")
+        self.assertTrue(result["ok"])
+        judged = game.judge(HOST, False)
+        self.assertFalse(judged["ok"])
+        self.assertIn("接错了", judged["message"])
+        self.assertEqual(game.players[1].hearts, 2)
+        self.assertEqual(game.current_player.peer_id, HOST)
+        self.assertEqual(game.current_idiom, "成千上万")
+
+    def test_exact_mode_is_judged_by_next_player(self):
         game = self._start(2, mode=MODE_EXACT)
         result = game.submit(HOST, "诚心诚意")
-        self.assertFalse(result["ok"])
-        self.assertIn("首字必须是", result["message"])
+        self.assertTrue(result["ok"])
+        judged = game.judge(GUEST, False)
+        self.assertFalse(judged["ok"])
         self.assertEqual(game.players[0].hearts, 2)
         self.assertEqual(game.current_player.peer_id, GUEST)
+        self.assertEqual(game.current_idiom, "心想事成")
         result = game.submit(GUEST, "成千上万")
         self.assertTrue(result["ok"])
+        judged = game.judge(HOST, True)
+        self.assertTrue(judged["ok"])
         self.assertEqual(game.current_idiom, "成千上万")
+        self.assertEqual(game.current_player.peer_id, HOST)
+
+    def test_invalid_format_does_not_consume_turn(self):
+        game = self._start(2)
+        for bad in ("三个字", "abc", "一二三四五"):
+            result = game.submit(HOST, bad)
+            self.assertFalse(result["ok"])
+            self.assertFalse(result["counted"])
+            self.assertEqual(result["reason"], "invalid")
+            self.assertEqual(game.players[0].hearts, 3)
+            self.assertEqual(game.current_player.peer_id, HOST)
+            self.assertIsNone(game.pending)
+
+    def test_not_judge_cannot_resolve_pending_answer(self):
+        game = self._start(2)
+        game.submit(HOST, "成千上万")
+        result = game.judge(HOST, True)
+        self.assertFalse(result["handled"])
+        self.assertEqual(result["reason"], "not_judge")
+        self.assertIsNotNone(game.pending)
+        result = game.judge(GUEST, True)
+        self.assertTrue(result["handled"])
+
+    def test_pending_judge_timeout_defaults_to_correct(self):
+        game = self._start(2)
+        game.submit(HOST, "甲乙丙丁")
+        result = game.handle_timeout()
+        self.assertTrue(result["handled"])
+        self.assertTrue(result["correct"])
+        self.assertIn("判断超时", result["message"])
+        self.assertEqual(game.players[0].score, 1)
+        self.assertEqual(game.current_idiom, "甲乙丙丁")
+        self.assertIsNone(game.pending)
+        self.assertEqual(game.current_player.peer_id, GUEST)
+
+    def test_pending_leave_reassigns_judge_or_voids_answer(self):
+        game = self._start(3)
+        game.submit(HOST, "甲乙丙丁")
+        result = game.player_leave(GUEST)
+        self.assertTrue(result["handled"])
+        self.assertFalse(result["ended"])
+        self.assertEqual(game.pending["judge_id"], GUEST2)
+        self.assertEqual(game.current_player.peer_id, GUEST2)
+        self.assertIn("改由", result["message"])
+
+        other = self._start(3)
+        other.submit(HOST, "甲乙丙丁")
+        result = other.player_leave(HOST)
+        self.assertTrue(result["handled"])
+        self.assertFalse(result["ended"])
+        self.assertIsNone(other.pending)
+        self.assertEqual(other.current_player.peer_id, GUEST)
+        self.assertIn("作废", result["message"])
+
+        last_two = self._start(2)
+        last_two.submit(HOST, "甲乙丙丁")
+        result = last_two.player_leave(GUEST)
+        self.assertTrue(result["ended"])
+        self.assertIsNone(last_two.pending)
+        self.assertEqual(last_two.winner_id, HOST)
 
     def test_timeout_eliminates_until_one_survivor_and_ends(self):
         game = self._start(2)
@@ -200,6 +300,7 @@ class IdiomGameTests(unittest.TestCase):
     def test_host_end_settles_by_score(self):
         game = self._start(3)
         game.submit(HOST, "成千上万")
+        game.judge(GUEST, True)
         result = game.host_end()
         self.assertTrue(result["handled"])
         self.assertEqual(game.status, "ended")
@@ -208,23 +309,17 @@ class IdiomGameTests(unittest.TestCase):
         self.assertEqual(game.ranking()[0].peer_id, HOST)
         self.assertIn("房主结束了本局", game.last_event)
 
-    def test_auto_swap_when_current_idiom_has_no_continuation(self):
+    def test_no_auto_swap_for_arbitrary_four_char_answer(self):
         game = self._start(2)
-        dead_word = ""
-        for entry in IDIOM_BANK:
-            if not idiom_chains("心想事成", entry.word, MODE_HOMOPHONE):
-                continue
-            if not available_idioms(entry.word, {"心想事成", entry.word}, MODE_HOMOPHONE, limit=1):
-                dead_word = entry.word
-                break
-        self.assertTrue(dead_word)
-        result = game.submit(HOST, dead_word)
+        self.assertNotIn("甲乙丙丁", IDIOM_INDEX)
+        result = game.submit(HOST, "甲乙丙丁")
         self.assertTrue(result["ok"])
-        self.assertTrue(result["auto_swap"])
-        self.assertNotEqual(result["auto_swap"], dead_word)
-        self.assertEqual(game.current_idiom, result["auto_swap"])
-        self.assertIn("自动换题", result["message"])
-        self.assertIn(result["auto_swap"], game.used)
+        self.assertEqual(result["auto_swap"], "")
+        judged = game.judge(GUEST, True)
+        self.assertTrue(judged["ok"])
+        self.assertEqual(game.current_idiom, "甲乙丙丁")
+        self.assertIn("甲乙丙丁", game.used)
+        self.assertEqual(game.current_player.peer_id, GUEST)
 
     def test_player_leave_advances_and_can_end_game(self):
         game = self._start(3)
@@ -249,6 +344,7 @@ class IdiomGameTests(unittest.TestCase):
         self.assertEqual(restored.turn_index, game.turn_index)
         self.assertEqual(restored.used_order, game.used_order)
         self.assertEqual(restored.players[0].score, game.players[0].score)
+        self.assertEqual(restored.pending, game.pending)
         raw = encode_sync_state(game)
         decoded = decode_sync_message(raw)
         self.assertEqual(decoded, normalize_state(state))
@@ -256,6 +352,8 @@ class IdiomGameTests(unittest.TestCase):
         self.assertLess(len(encode_line(build_request("req-" + "1" * 8, HOST, "房主", "idiom_sync", raw))), MAX_LINE_BYTES)
         self.assertIsNone(normalize_state({"kind": "state", "room": "bad"}))
         self.assertEqual(decode_sync_message(encode_answer(ROOM, " 万紫千红 ")), {"kind": "answer", "room": ROOM, "text": "万紫千红"})
+        self.assertEqual(decode_sync_message(encode_judge(ROOM, True)), {"kind": "judge", "room": ROOM, "correct": True})
+        self.assertIsNone(decode_sync_message(json.dumps({"kind": "judge", "room": ROOM, "correct": "yes"})))
         self.assertEqual(decode_sync_message(encode_leave(ROOM)), {"kind": "leave", "room": ROOM})
         self.assertEqual(decode_sync_message(encode_cancel(ROOM)), {"kind": "cancel", "room": ROOM})
         self.assertIsNone(decode_sync_message("not-json"))
@@ -399,14 +497,29 @@ class IdiomChainDialogTests(unittest.TestCase):
             guest.handle_sync_message(first_state)
             self.assertFalse(guest.input.isEnabled())
 
-            # 房主第一手必须是合法可接词，提交后轮到客人
-            host_word = available_idioms(host.state["idiom"], host.game.used, host.game.mode)[0]
-            host.input.setText(host_word)
+            # 房主第一手提交后进入待判断，下一位客人判断
+            host.input.setText("成千上万")
             host.submit_button.click()
             self.assertEqual(host.state["turn"], 1)
-            self.assertEqual(host.state["players"][0]["score"], 1)
+            self.assertEqual(host.state["players"][0]["score"], 0)
+            self.assertEqual(host.state["pending"]["word"], "成千上万")
+            self.assertTrue(host.judge_row.isHidden())
             sent_count_after_host = len(sent)
             self.assertGreater(sent_count_after_host, 1)
+
+            guest.handle_sync_message(decode_sync_message(sent[-1][1]))
+            self.assertFalse(guest.input_row.isVisible())
+            self.assertFalse(guest.judge_row.isHidden())
+            self.assertTrue(guest.judge_correct_button.isEnabled())
+            self.assertEqual(guest.state["turn"], 1)
+            guest.judge_correct_button.click()
+            self.assertEqual(len(guest_sent), 1)
+            judge_payload = decode_sync_message(guest_sent[0][1])
+            self.assertEqual(judge_payload, {"kind": "judge", "room": ROOM, "correct": True})
+            host.handle_guest_message(GUEST, judge_payload)
+            self.assertEqual(host.state["players"][0]["score"], 1)
+            self.assertIsNone(host.state["pending"])
+            self.assertGreater(len(sent), sent_count_after_host)
 
             guest.handle_sync_message(decode_sync_message(sent[-1][1]))
             self.assertTrue(guest.input.isEnabled())
@@ -415,15 +528,19 @@ class IdiomChainDialogTests(unittest.TestCase):
             guest.hint_button.click()
             self.assertEqual(guest._hints_left, HINTS_PER_GAME - 1)
             self.assertIn("可接的开头字", guest.hint_label.text())
-            guest.input.setText(available_idioms(guest.state["idiom"], guest.state["used"], guest.state["mode"])[0])
+            guest.input.setText("万紫千红")
             guest.submit_button.click()
             self.assertFalse(guest.input.isEnabled())
-            self.assertEqual(len(guest_sent), 1)
-            answer_payload = decode_sync_message(guest_sent[0][1])
+            self.assertEqual(len(guest_sent), 2)
+            answer_payload = decode_sync_message(guest_sent[1][1])
             self.assertEqual(answer_payload["kind"], "answer")
             host.handle_guest_message(GUEST, answer_payload)
+            self.assertEqual(host.state["pending"]["judge_id"], HOST)
+            self.assertFalse(host.judge_row.isHidden())
+            host.judge_correct_button.click()
             self.assertEqual(host.state["players"][1]["score"], 1)
-            self.assertGreater(len(sent), sent_count_after_host)
+            self.assertIsNone(host.state["pending"])
+            self.assertGreater(len(sent), sent_count_after_host + 1)
 
             # 房主结束：结算并可再来一局
             host.end_button.click()
@@ -458,6 +575,7 @@ class IdiomChainDialogTests(unittest.TestCase):
         try:
             game = IdiomGame.start(ROOM, HOST, [(HOST, "房主噜"), (GUEST, "小红")], start_idiom="心想事成")
             game.submit(HOST, "成千上万")
+            game.judge(GUEST, True)
             guest.handle_sync_message(decode_sync_message(encode_sync_state(game)))
             self.assertTrue(guest.input.isEnabled())
             for _ in range(HINTS_PER_GAME):

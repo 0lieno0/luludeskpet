@@ -33,6 +33,7 @@ from .idiom_chain import (
     encode_answer,
     encode_cancel,
     encode_invite,
+    encode_judge,
     encode_leave,
     encode_sync_state,
     hint_chars,
@@ -101,6 +102,26 @@ QPushButton#presetSelected {
     font-size: 12px;
     border-radius: 8px;
 }
+QPushButton#chainJudgeCorrect {
+    background-color: #7D9B5A;
+    color: #FFF8E8;
+    border: 1px solid #5E7940;
+    border-radius: 8px;
+    padding: 5px 12px;
+    font-size: 12px;
+    font-weight: 600;
+}
+QPushButton#chainJudgeCorrect:hover { background-color: #6B874C; }
+QPushButton#chainJudgeWrong {
+    background-color: #C77A5A;
+    color: #FFF8E8;
+    border: 1px solid #9C5A3E;
+    border-radius: 8px;
+    padding: 5px 12px;
+    font-size: 12px;
+    font-weight: 600;
+}
+QPushButton#chainJudgeWrong:hover { background-color: #B3684A; }
 """
 )
 
@@ -360,6 +381,24 @@ class IdiomChainDialog(_LanDialogBase):
         input_layout.addWidget(self.submit_button)
         self.body.addWidget(self.input_row)
 
+        self.judge_row = QWidget(self)
+        judge_layout = QHBoxLayout(self.judge_row)
+        judge_layout.setContentsMargins(0, 0, 0, 0)
+        judge_layout.setSpacing(8)
+        self.judge_correct_button = QPushButton("正确", self.judge_row)
+        self.judge_correct_button.setObjectName("chainJudgeCorrect")
+        self.judge_correct_button.setCursor(Qt.PointingHandCursor)
+        self.judge_correct_button.clicked.connect(lambda: self._send_judge(True))
+        self.judge_wrong_button = QPushButton("错误", self.judge_row)
+        self.judge_wrong_button.setObjectName("chainJudgeWrong")
+        self.judge_wrong_button.setCursor(Qt.PointingHandCursor)
+        self.judge_wrong_button.clicked.connect(lambda: self._send_judge(False))
+        judge_layout.addWidget(self.judge_correct_button)
+        judge_layout.addWidget(self.judge_wrong_button)
+        judge_layout.addStretch(1)
+        self.judge_row.setVisible(False)
+        self.body.addWidget(self.judge_row)
+
         self.tool_row = QWidget(self)
         tool_layout = QHBoxLayout(self.tool_row)
         tool_layout.setContentsMargins(0, 0, 0, 0)
@@ -457,6 +496,7 @@ class IdiomChainDialog(_LanDialogBase):
         self.chain_label.setText("")
         self.hint_label.setVisible(False)
         self.input_row.setVisible(False)
+        self.judge_row.setVisible(False)
         self.hint_button.setVisible(False)
         self.start_button.setVisible(True)
         self.start_button.setEnabled(bool(self._joined))
@@ -476,6 +516,7 @@ class IdiomChainDialog(_LanDialogBase):
         self.chain_label.setText("")
         self.hint_label.setVisible(False)
         self.input_row.setVisible(False)
+        self.judge_row.setVisible(False)
         self.start_button.setVisible(False)
         self.hint_button.setVisible(False)
         self.end_button.setVisible(False)
@@ -578,8 +619,15 @@ class IdiomChainDialog(_LanDialogBase):
         elif kind == "answer":
             if self.game is None or self.game.status != "playing":
                 return
-            result = self.game.submit(peer_id, payload.get("text", ""))
-            if result.get("counted"):
+            self.game.submit(peer_id, payload.get("text", ""))
+            self._reset_deadline()
+            self._refresh_ui()
+            self._broadcast_state()
+        elif kind == "judge":
+            if self.game is None or self.game.status != "playing":
+                return
+            result = self.game.judge(peer_id, payload.get("correct") is True)
+            if result.get("handled"):
                 self._reset_deadline()
                 self._refresh_ui()
                 self._broadcast_state()
@@ -628,6 +676,8 @@ class IdiomChainDialog(_LanDialogBase):
     def _submit_local(self) -> None:
         if self.state is None or self.state.get("status") != "playing":
             return
+        if isinstance(self.state.get("pending"), dict) and self.state.get("pending"):
+            return
         players = self.state.get("players", [])
         turn = self.state.get("turn", 0)
         if not isinstance(turn, int) or not (0 <= turn < len(players)):
@@ -637,6 +687,9 @@ class IdiomChainDialog(_LanDialogBase):
         answer = normalize_answer(self.input.text())
         if not answer:
             self.event_label.setText("先输入一个四字成语吧～")
+            return
+        if len(answer) != 4 or not all("\u4e00" <= ch <= "\u9fff" for ch in answer):
+            self.event_label.setText("请输入四字成语（4 个汉字）")
             return
         if self.role == "host":
             if self.game is None or self.game.status != "playing":
@@ -656,8 +709,33 @@ class IdiomChainDialog(_LanDialogBase):
         self.input.clear()
         self.input.setEnabled(False)
         self.submit_button.setEnabled(False)
-        self.status_label.setText("已提交，等待房主判定…")
+        self.status_label.setText("已提交，等待房主同步…")
         self.sync_requested.emit(self.host_id, encode_answer(self.room_id, answer))
+
+    def _send_judge(self, correct: bool) -> None:
+        if self.state is None or self.state.get("status") != "playing":
+            return
+        pending = self.state.get("pending")
+        if not isinstance(pending, dict) or pending.get("judge_id") != self.local_id:
+            return
+        if self.role == "host":
+            if self.game is None or self.game.status != "playing":
+                return
+            result = self.game.judge(self.local_id, correct)
+            if result.get("handled"):
+                self._reset_deadline()
+                self._refresh_ui()
+                self._broadcast_state()
+            else:
+                self.event_label.setText(result.get("message", "现在无法判断哦"))
+            return
+        if self._awaiting_host:
+            return
+        self._awaiting_host = True
+        self.judge_correct_button.setEnabled(False)
+        self.judge_wrong_button.setEnabled(False)
+        self.status_label.setText("已判断，等待房主同步…")
+        self.sync_requested.emit(self.host_id, encode_judge(self.room_id, correct))
 
     def _use_hint(self) -> None:
         if self.state is None or self.state.get("status") != "playing":
@@ -679,7 +757,10 @@ class IdiomChainDialog(_LanDialogBase):
             self.state.get("mode", DEFAULT_MODE),
         )
         if not chars:
-            self.hint_label.setText("暂时没有可接的成语，等房主自动换题吧")
+            last_char = (self.state.get("idiom") or "")[-1:]
+            self.hint_label.setText(
+                f"词库里暂无可用提示，请按末字「{last_char or '？'}」自由接龙"
+            )
             self.hint_label.setVisible(True)
             return
         self._hints_left -= 1
@@ -762,6 +843,56 @@ class IdiomChainDialog(_LanDialogBase):
                 self.hint_label.setText("")
                 self.hint_label.setVisible(False)
                 self.input.clear()
+            pending = state.get("pending")
+            is_judging = isinstance(pending, dict) and bool(pending)
+            self.meta_label.setText(timer_prefix)
+            self.chain_label.setText(self._chain_text(state))
+            self._render_game_players(state)
+            self.start_button.setVisible(False)
+            self.end_button.setVisible(self.role == "host")
+            self.end_button.setText("结束本局")
+            self.replay_button.setVisible(False)
+            if is_judging:
+                judge_id = pending.get("judge_id", "")
+                local_is_judge = judge_id == self.local_id
+                word = pending.get("word", "") or "—"
+                submitter_name = pending.get("name") or "小伙伴"
+                judge_name = pending.get("judge_name") or "小伙伴"
+                previous_word = state.get("idiom", "") or "—"
+                entry = lookup_idiom(state.get("idiom", ""))
+                last_char = state.get("idiom", "")[-1] if state.get("idiom") else "？"
+                if self.mode == MODE_EXACT:
+                    rule = f"同字模式：首字须为「{last_char}」"
+                else:
+                    pinyin = entry.last_pinyin if entry else ""
+                    rule = f"同音模式：首字需与「{last_char}」同音或同字" + (
+                        f"（{pinyin}）" if pinyin else ""
+                    )
+                self.idiom_label.setText(word)
+                if local_is_judge and not self._awaiting_host:
+                    self.status_label.setText(f"请你判断「{submitter_name}」的答案是否正确")
+                    self.event_label.setText(
+                        f"「{submitter_name}」提交「{word}」，接在「{previous_word}」后（{rule}）"
+                    )
+                elif local_is_judge:
+                    self.status_label.setText("已判断，等待房主同步…")
+                    self.event_label.setText(f"你已判断「{submitter_name}」提交的「{word}」")
+                else:
+                    self.status_label.setText(f"等待「{judge_name}」判断「{submitter_name}」的答案…")
+                    self.event_label.setText(
+                        f"「{submitter_name}」提交「{word}」，接在「{previous_word}」后，"
+                        f"等待「{judge_name}」判断（{rule}）"
+                    )
+                self.input_row.setVisible(False)
+                self.judge_row.setVisible(local_is_judge)
+                can_judge = local_is_judge and not self._awaiting_host
+                self.judge_correct_button.setEnabled(can_judge)
+                self.judge_wrong_button.setEnabled(can_judge)
+                self.hint_button.setVisible(True)
+                self.hint_button.setEnabled(False)
+                self._update_timer_label()
+                return
+            self.judge_row.setVisible(False)
             entry = lookup_idiom(state.get("idiom", ""))
             last_char = state.get("idiom", "")[-1] if state.get("idiom") else "？"
             if self.mode == MODE_EXACT:
@@ -769,21 +900,18 @@ class IdiomChainDialog(_LanDialogBase):
             else:
                 pinyin = entry.last_pinyin if entry else ""
                 prompt = f"用和「{last_char}」同音的字开头接龙" + (f"（{pinyin}）" if pinyin else "")
-            self.meta_label.setText(timer_prefix)
             self.idiom_label.setText(state.get("idiom") or "—")
             if local_turn:
                 self.status_label.setText(f"轮到你啦！{prompt}")
             elif current_player is not None:
                 self.status_label.setText(f"等待「{current_player.get('name', '小伙伴')}」接龙：{prompt}")
             self.event_label.setText(state.get("event", ""))
-            self.chain_label.setText(self._chain_text(state))
-            self._render_game_players(state)
             self.input_row.setVisible(True)
             can_input = local_turn and not (self.role == "guest" and self._awaiting_host)
             self.input.setEnabled(can_input)
             self.submit_button.setEnabled(can_input)
             if self.role == "guest" and self._awaiting_host:
-                self.input.setPlaceholderText("已提交，等待房主判定…")
+                self.input.setPlaceholderText("已提交，等待房主同步…")
             elif local_turn:
                 self.input.setPlaceholderText("输入四字成语，按回车提交")
             else:
@@ -791,10 +919,6 @@ class IdiomChainDialog(_LanDialogBase):
             self.hint_button.setVisible(True)
             self.hint_button.setEnabled(local_turn and self._hints_left > 0)
             self.hint_button.setText(f"提示（剩 {self._hints_left} 次）")
-            self.start_button.setVisible(False)
-            self.end_button.setVisible(self.role == "host")
-            self.end_button.setText("结束本局")
-            self.replay_button.setVisible(False)
             self._update_timer_label()
         else:
             self._shown_turn_no = -1
@@ -813,6 +937,7 @@ class IdiomChainDialog(_LanDialogBase):
             self._render_game_players(state)
             self.hint_label.setVisible(False)
             self.input_row.setVisible(False)
+            self.judge_row.setVisible(False)
             self.hint_button.setVisible(False)
             self.start_button.setVisible(False)
             self.end_button.setVisible(False)
